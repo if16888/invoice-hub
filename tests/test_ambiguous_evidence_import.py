@@ -245,7 +245,7 @@ class AmbiguousEvidenceImportTests(unittest.TestCase):
             self.assertTrue(self.db.add_invoice_to_claim(group, invoice_id))
         package = export_claim_package(self.db, group, self.root, self.runtime,
                                        export_root=self.root / "exports")
-        manifest = json.loads((package / "manifest.json").read_text())
+        manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
         items = {item["invoice_id"]: item for item in manifest["items"]}
         self.assertFalse(items[second]["evidence_references"])
         reference, = items[first]["evidence_references"]
