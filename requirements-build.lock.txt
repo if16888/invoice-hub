@@ -6,7 +6,7 @@
 #
 altgraph==0.17.5
     # via pyinstaller
-packaging==26.3
+packaging==26.4
     # via
     #   pyinstaller
     #   pyinstaller-hooks-contrib
