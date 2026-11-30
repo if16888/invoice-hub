@@ -213,7 +213,7 @@ class EvidenceStoreMixin:
             (evidence_id,),
         ))
 
-    def is_registered_evidence_path(self, path, runtime_dir) -> bool:
+    def find_registered_evidence_source(self, path, runtime_dir) -> dict | None:
         from pathlib import Path
         incoming = path_key(Path(path).resolve())
         for source in self.list_evidence_sources(include_deleted=True):
@@ -224,8 +224,11 @@ class EvidenceStoreMixin:
             if not candidate.is_absolute():
                 candidate = Path(runtime_dir) / candidate
             if path_key(candidate.resolve()) == incoming:
-                return True
-        return False
+                return source
+        return None
+
+    def is_registered_evidence_path(self, path, runtime_dir) -> bool:
+        return self.find_registered_evidence_source(path, runtime_dir) is not None
 
     def _refresh_evidence_consumers(self, evidence_id: int) -> None:
         for invoice_id in self.evidence_consumers(evidence_id):
