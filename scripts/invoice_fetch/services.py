@@ -12,6 +12,7 @@ import time
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import count
 from pathlib import Path
 from typing import Iterable
 
@@ -28,6 +29,7 @@ from .filename_safety import escape_windows_reserved_stem
 from .mail_fetcher import MailFetcher, MailMessage
 from .attachment_handler import AttachmentHandler, build_managed_attachment_name
 from .invoice_parser import (
+    InvoiceInfo,
     IsolatedInvoiceParser as InvoiceParser,
     InvoiceParser as StructuredInvoiceParser,
     parse_html_body,
@@ -346,17 +348,21 @@ def _safe_local_import_name(path: Path, max_len: int = 80) -> str:
 
 def _copy_local_file_to_staging(src: Path, staging_dir: Path) -> Path:
     staging_dir.mkdir(parents=True, exist_ok=True)
-    dest = staging_dir / _safe_local_import_name(src)
-    if dest.exists():
-        stem = dest.stem
-        ext = dest.suffix
-        for n in range(1, 100):
-            candidate = staging_dir / f"{stem}_{n}{ext}"
-            if not candidate.exists():
-                dest = candidate
-                break
-    shutil.copy2(str(src), str(dest))
-    return dest
+    original = staging_dir / _safe_local_import_name(src)
+    for n in count():
+        dest = original if n == 0 else original.with_name(f"{original.stem}_{n}{original.suffix}")
+        try:
+            output = dest.open("xb")
+        except FileExistsError:
+            continue
+        try:
+            with output, src.open("rb") as source:
+                shutil.copyfileobj(source, output)
+            shutil.copystat(src, dest)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+        return dest
 
 
 def _runtime_relative(path: Path) -> str:
@@ -555,14 +561,19 @@ def _find_matching_invoice_for_evidence(
         if number not in candidates
     )
 
-    # 1. Try exact matches first
-    for invoice_number in candidates:
-        existing = db.find_invoice_by_number(invoice_number)
-        if not existing:
-            continue
-        if is_pending_evidence_invoice(existing):
-            continue
-        return existing, None
+    # 1. An invoice number (especially an older short number) can identify
+    # multiple records. Consider every exact hit before attaching anything.
+    exact_matches = {
+        invoice["id"]: invoice
+        for invoice_number in candidates
+        for invoice in db.find_invoices_by_number(invoice_number)
+        if not is_pending_evidence_invoice(invoice)
+    }
+    if len(exact_matches) == 1:
+        return next(iter(exact_matches.values())), None
+    if exact_matches:
+        # A weaker date/amount match must not resolve conflicting numbers.
+        return None, "multiple_numbers"
 
     # 2. Try conservative transport/taxi matching rules
     # First, gather hints
@@ -1204,6 +1215,16 @@ class LocalImportItemResult:
         }
 
 
+@dataclass(frozen=True)
+class DeferredLocalEvidence:
+    """Evidence recognized during a directory import, ready to match after its invoices."""
+
+    parsed: InvoiceInfo | None
+    file_path: Path
+    source_name: str
+    preserve_source_path: bool
+
+
 def _duplicate_item_result(
     existing: dict,
     source_name: str,
@@ -1259,33 +1280,31 @@ def _import_local_evidence(
     source_name: str,
     categories: dict,
     preserve_source_path: bool = False,
-) -> LocalImportItemResult | None:
+    *,
+    defer: bool = False,
+    cancelled: bool = False,
+) -> LocalImportItemResult | DeferredLocalEvidence | None:
     """Attach strong-matched evidence or retain it as a pending-link record."""
     if not _is_evidence_document(parsed, file_path, source_name):
         return None
+    if defer:
+        return DeferredLocalEvidence(parsed, file_path, source_name, preserve_source_path)
 
-    matching_invoice, match_status = _find_matching_invoice_for_evidence(
-        db,
-        parsed,
-        file_path,
-        source_name=source_name,
-    )
-    if matching_invoice:
-        attached = _attach_evidence_to_invoice(db, matching_invoice, file_path)
-        if not attached and not preserve_source_path and not db.is_registered_evidence_path(file_path, RUNTIME_DIR):
-            try:
-                file_path.unlink()
-            except OSError:
-                pass
-        if attached:
-            return _duplicate_item_result(
-                matching_invoice,
-                source_name,
-                duplicate_kind="evidence_duplicate",
-                parsed=parsed,
-                file_hash=_sha256_file(file_path) if file_path.exists() else "",
-            )
+    # Keep the candidate lookup and association on a single SQLite snapshot.
+    with db.automatic_evidence_transaction():
+        if cancelled:
+            matching_invoice, match_status = None, "cancelled"
         else:
+            matching_invoice, match_status = _find_matching_invoice_for_evidence(
+                db, parsed, file_path, source_name=source_name,
+            )
+        if matching_invoice:
+            attached = _attach_evidence_to_invoice(db, matching_invoice, file_path)
+            if not attached and not preserve_source_path and not db.is_registered_evidence_path(file_path, RUNTIME_DIR):
+                try:
+                    file_path.unlink()
+                except OSError:
+                    pass
             return _duplicate_item_result(
                 matching_invoice,
                 source_name,
@@ -1294,24 +1313,37 @@ def _import_local_evidence(
                 file_hash=_sha256_file(file_path) if file_path.exists() else "",
             )
 
-    parse_note = str(getattr(parsed, "parse_note", "") or "")
-    if match_status == "multiple":
-        note = "疑似滴滴/出租车证明材料，但匹配到多张候选发票，请人工关联"
-        _log.info("  发现多个候选主发票，已保留为待关联证明材料")
-    elif match_status == "unmatched":
-        note = "发现疑似证明材料，但没有唯一匹配的主发票，请人工关联"
-        _log.info("  发现疑似证明材料，但没有唯一匹配的主发票，请人工关联")
-    else:
-        note = f"待关联证明材料: {parse_note or '未匹配到已有发票号码'}"
+        parse_note = str(getattr(parsed, "parse_note", "") or "")
+        if match_status == "cancelled":
+            note = "导入已取消，待关联证明材料，请人工核对"
+        elif match_status == "multiple_numbers":
+            note = "发票号码对应多张候选发票，请核对原件后人工关联证明材料"
+            _log.info("  发现多个号码匹配的主发票，已保留为待关联证明材料")
+        elif match_status == "multiple":
+            note = "疑似滴滴/出租车证明材料，但匹配到多张候选发票，请人工关联"
+            _log.info("  发现多个候选主发票，已保留为待关联证明材料")
+        elif match_status == "unmatched":
+            note = "发现疑似证明材料，但没有唯一匹配的主发票，请人工关联"
+            _log.info("  发现疑似证明材料，但没有唯一匹配的主发票，请人工关联")
+        else:
+            note = f"待关联证明材料: {parse_note or '未匹配到已有发票号码'}"
 
-    return _insert_local_exception(
-        db=db,
-        file_path=file_path,
-        original_name=source_name,
-        note=note,
-        categories=categories,
-        invoice_type="待关联证明材料",
-    )
+        # An existing material may have been explicitly associated before
+        # this import. Keep its identity and registered path intact.
+        registered = db.find_registered_evidence_source(file_path, RUNTIME_DIR)
+        if registered is not None:
+            return _duplicate_item_result(
+                registered, source_name, duplicate_kind="exact_file",
+                file_hash=_sha256_file(file_path) if file_path.exists() else "",
+            )
+        return _insert_local_exception(
+            db=db,
+            file_path=file_path,
+            original_name=source_name,
+            note=note,
+            categories=categories,
+            invoice_type="待关联证明材料",
+        )
 
 
 def _sha256_file(path: Path) -> str:
@@ -1840,7 +1872,9 @@ def _import_local_pdf(
     categories: dict,
     att_dir: Path,
     preserve_source_path: bool = False,
-) -> LocalImportItemResult:
+    *,
+    defer_evidence: bool = False,
+) -> LocalImportItemResult | DeferredLocalEvidence:
     file_hash = _sha256_file(file_path) if file_path.exists() else ""
     existing_by_hash = db.find_invoice_by_file_hash(file_hash, include_deleted=True) if file_hash else None
 
@@ -1852,6 +1886,7 @@ def _import_local_pdf(
         source_name=source_name,
         categories=categories,
         preserve_source_path=preserve_source_path,
+        defer=defer_evidence,
     )
     if evidence_result is not None:
         return evidence_result
@@ -2349,7 +2384,12 @@ def _import_local_directory(
         _log.warning("本地导入失败 %s: %s%s", mask_path(src), reason,
                      f" ({error_kind})" if error_kind else "")
 
-    def record_item_result(res: LocalImportItemResult, src: Path) -> None:
+    deferred_evidence: list[tuple[DeferredLocalEvidence, Path]] = []
+
+    def record_item_result(res: LocalImportItemResult | DeferredLocalEvidence, src: Path) -> None:
+        if isinstance(res, DeferredLocalEvidence):
+            deferred_evidence.append((res, src))
+            return
         if res.status == "failed":
             record_failure(src, "文件处理失败。请确认原件可正常打开，再重新导入。")
         elif res.status in stats:
@@ -2435,7 +2475,8 @@ def _import_local_directory(
                     inner_ext = extracted_file.suffix.lower()
                     if inner_ext in {".pdf", ".xml"}:
                         res = _import_local_pdf(
-                            src.name, extracted_file, db, parser, categories, att_dir
+                            src.name, extracted_file, db, parser, categories, att_dir,
+                            defer_evidence=True,
                         )
                         record_item_result(res, src)
                     elif inner_ext in {".png", ".jpg", ".jpeg", ".heic"}:
@@ -2446,6 +2487,7 @@ def _import_local_directory(
                             source_name=extracted_file.name,
                             categories=categories,
                             preserve_source_path=True,
+                            defer=True,
                         )
                         if evidence_result is None:
                             res = _insert_local_exception(
@@ -2479,6 +2521,7 @@ def _import_local_directory(
                     categories,
                     att_dir,
                     preserve_source_path=preserve_source_path,
+                    defer_evidence=True,
                 )
                 record_item_result(res, src)
             elif ext in {".png", ".jpg", ".jpeg", ".heic"}:
@@ -2489,6 +2532,7 @@ def _import_local_directory(
                     source_name=src.name,
                     categories=categories,
                     preserve_source_path=preserve_source_path,
+                    defer=True,
                 )
                 if evidence_result is None:
                     res = _insert_local_exception(
@@ -2509,6 +2553,7 @@ def _import_local_directory(
                     source_name=src.name,
                     categories=categories,
                     preserve_source_path=preserve_source_path,
+                    defer=True,
                 )
                 if evidence_result is None:
                     res = _insert_local_exception(
@@ -2531,6 +2576,26 @@ def _import_local_directory(
     # Observe a request made while the final source was executing as well.
     # There is no next source to skip, but the caller still needs a neutral
     # partial-result outcome and must not start the export stage.
+    if scan_control is not None and scan_control.cancelled:
+        stats["cancelled"] = True
+
+    # Match after the other files in this batch have been processed. Filename
+    # ordering must not decide which of several same-number invoices gets a
+    # proof. Preserve already encountered evidence when a batch is cancelled.
+    for candidate, src in deferred_evidence:
+        if scan_control is not None and scan_control.cancelled:
+            stats["cancelled"] = True
+        try:
+            result = _import_local_evidence(
+                db, candidate.parsed, candidate.file_path, candidate.source_name,
+                categories, preserve_source_path=candidate.preserve_source_path,
+                cancelled=bool(stats.get("cancelled")),
+            )
+            assert isinstance(result, LocalImportItemResult)
+            record_item_result(result, src)
+        except Exception as exc:
+            record_failure(src, _local_import_failure_reason(exc), type(exc).__name__)
+
     if scan_control is not None and scan_control.cancelled:
         stats["cancelled"] = True
 

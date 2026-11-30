@@ -812,17 +812,21 @@ class InvoiceDB(EvidenceStoreMixin):
         row = self._conn.execute(sql, (invoice_number, total_amount)).fetchone()
         return dict(row) if row else None
 
-    def find_invoice_by_number(self, invoice_number: str, include_deleted: bool = False) -> dict | None:
-        """Find the most recent invoice with the same invoice number."""
+    def find_invoices_by_number(self, invoice_number: str, include_deleted: bool = False) -> list[dict]:
+        """Return every matching financial invoice, newest first."""
         if not invoice_number:
-            return None
+            return []
         sql = "SELECT * FROM invoices WHERE invoice_number = ?"
         sql += " AND record_role='invoice' AND COALESCE(invoice_type,'')!='待关联证明材料'"
         if not include_deleted:
             sql += " AND is_deleted = 0"
-        sql += " ORDER BY id DESC LIMIT 1"
-        row = self._conn.execute(sql, (invoice_number,)).fetchone()
-        return dict(row) if row else None
+        rows = self._conn.execute(sql + " ORDER BY id DESC", (invoice_number,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def find_invoice_by_number(self, invoice_number: str, include_deleted: bool = False) -> dict | None:
+        """Find the most recent invoice with the same invoice number."""
+        matches = self.find_invoices_by_number(invoice_number, include_deleted=include_deleted)
+        return matches[0] if matches else None
 
     def find_invoice_by_seller_and_amount(self, seller_name: str, total_amount: str = "", include_deleted: bool = False) -> dict | None:
         """Find the most recent invoice with the same seller and amount."""
@@ -1122,6 +1126,15 @@ class InvoiceDB(EvidenceStoreMixin):
                 self._conn.execute(f"ROLLBACK TO {name}")
                 self._conn.execute(f"RELEASE {name}")
             raise
+
+    @contextmanager
+    def automatic_evidence_transaction(self):
+        """Use one snapshot for candidate selection and automatic association."""
+        # File preparation may be slow. Do not reserve the writer until the
+        # actual update. If another connection changes this snapshot, SQLite
+        # rejects the write upgrade rather than committing a stale match.
+        with self._atomic_savepoint():
+            yield
 
     @contextmanager
     def batch_review_transaction(self):
