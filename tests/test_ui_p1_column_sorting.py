@@ -104,7 +104,7 @@ class ColumnSortingTests(unittest.TestCase):
                 window.deleteLater()
                 self.app.processEvents()
 
-    def test_right_edge_funnel_zone_opens_filter_popup(self):
+    def test_left_arrow_zone_opens_filter_popup(self):
         with tempfile.TemporaryDirectory() as td:
             window = self._window(td)
             try:
@@ -112,7 +112,7 @@ class ColumnSortingTests(unittest.TestCase):
                 section = 3
                 left = header.sectionViewportPosition(section)
                 window._column_filter_header_press_pos = QPoint(
-                    left + header.sectionSize(section) - 4,
+                    left + 4,
                     max(1, header.height() // 2),
                 )
                 window._on_header_section_clicked(section)

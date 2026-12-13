@@ -69,7 +69,7 @@ class CommonSettingsPage(QWidget):
 
         self.profile_panel = ReadOnlyDetailPanel(
             "报销抬头与税号",
-            "用于核对发票购买方信息；完整开票资料可在高级设置中维护。",
+            "用于核对发票购买方信息；完整开票资料可在左侧“开票信息”中维护。",
             self,
         )
         self.lbl_profile_name = self.profile_panel.add_row("单位名称", "未设置")
@@ -103,7 +103,7 @@ class CommonSettingsPage(QWidget):
 
         self.mailbox_panel = ReadOnlyDetailPanel(
             "邮箱账户",
-            "查看已启用账号数量和授权状态；账号增删、扫描规则等选项在高级设置中。",
+            "查看已启用账号数量和授权状态；账号增删、扫描规则等选项在左侧“邮箱账户”中。",
             self,
         )
         self.lbl_mailbox_status = self.mailbox_panel.add_row("当前状态", "尚未配置")
@@ -347,7 +347,11 @@ def _polish_mailbox_structure(window) -> None:
 
     surface.setMinimumWidth(_MAILBOX_DETAIL_MIN_WIDTH)
     surface.setMaximumWidth(_MAILBOX_DETAIL_MAX_WIDTH)
-    surface.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+    # Preferred (not Maximum): the surface must never shrink below its
+    # content height inside the settings scroll area — Maximum allowed the
+    # form rows to be squeezed under the font height when the editor was
+    # allocated less than its content height, clipping value text.
+    surface.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
     surface_layout.setContentsMargins(20, 18, 20, 14)
     surface_layout.setSpacing(12)
     surface_layout.setAlignment(Qt.AlignTop)
@@ -892,6 +896,12 @@ def _collect_actions(page: QWidget) -> list[QWidget]:
     for widget in page.findChildren(QToolButton):
         if widget.objectName() == "WorkbenchTopIconButton" and widget not in actions:
             actions.append(widget)
+    # Named non-button controls that must survive the surface migration
+    # (currently the 外观 theme selector on the privacy page) ride along
+    # into the footer, ahead of the push buttons.
+    for widget in page.findChildren(QWidget):
+        if widget.objectName() == "SettingsThemeRow" and widget not in actions:
+            actions.insert(0, widget)
     return actions
 
 

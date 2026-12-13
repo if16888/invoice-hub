@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import weakref
 from pathlib import Path
 
+import shiboken6
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -46,7 +48,11 @@ class LocalFileDropFilter(QObject):
 
     def __init__(self, window):
         super().__init__(window)
-        self._window = window
+        # Weak reference: a strong ref creates a Python cycle
+        # (window -> filter -> window) that keeps closed windows alive for
+        # the whole process when several windows are created in sequence
+        # (screenshot captures, tests).
+        self._window_ref = weakref.ref(window)
         self._drop_target_refresh_timer = QTimer(self)
         self._drop_target_refresh_timer.setSingleShot(True)
         self._drop_target_refresh_timer.timeout.connect(self._refresh_drop_targets)
@@ -55,16 +61,33 @@ class LocalFileDropFilter(QObject):
         if app is not None:
             app.installEventFilter(self)
 
+    @property
+    def _window(self):
+        return self._window_ref() if self._window_ref is not None else None
+
     def _enable_window_drop_targets(self, parent: QWidget) -> None:
         """Make descendants eligible for Qt drag events, not only the shell."""
-        for child in parent.children():
-            if not isinstance(child, QWidget):
-                continue
-            # Do not opt modal or auxiliary top-level windows into file drops.
-            if child.isWindow():
-                continue
-            child.setAcceptDrops(True)
-            self._enable_window_drop_targets(child)
+        # Iterative traversal with an ancestor guard: baseline pipelines
+        # reparent widgets while the refresh timer may fire, and a recursive
+        # walk both risks stack overflow on deep trees and can loop forever
+        # if a reparenting sequence transiently closes a cycle.
+        stack: list[tuple[QWidget, frozenset[int]]] = [(parent, frozenset())]
+        while stack:
+            current, ancestors = stack.pop()
+            for child in current.children():
+                if not isinstance(child, QWidget):
+                    continue
+                # Do not opt modal or auxiliary top-level windows into file drops.
+                if child.isWindow():
+                    continue
+                try:
+                    child_key = shiboken6.getCppPointer(child)[0]
+                except Exception:
+                    child_key = id(child)
+                if child_key in ancestors:
+                    continue
+                child.setAcceptDrops(True)
+                stack.append((child, ancestors | {child_key}))
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.ChildAdded and isinstance(watched, QWidget):

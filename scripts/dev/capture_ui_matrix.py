@@ -7,6 +7,7 @@ The utility creates an isolated database and writes only below
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import sys
@@ -17,7 +18,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QDateTime
+from PySide6.QtCore import QDateTime, QEvent
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
@@ -202,7 +203,11 @@ def capture_one(app: QApplication, page: str, state: str, size: tuple[int, int],
         apply_state(window, page, state)
         validate_applied_state(window, page, state)
         window.show()
-        app.processEvents(); app.processEvents()
+        # Pump several rounds so deferred baseline pipelines and layout
+        # polish settle; grabbing after only two rounds captured transient
+        # squeezed label geometry that a real first paint never shows.
+        for _ in range(6):
+            app.processEvents()
         if page == "review" and state == "long-text":
             # The native window may restore the empty-state stack while it is
             # being shown; re-apply the synthetic warning after that transition.
@@ -227,8 +232,16 @@ def capture_one(app: QApplication, page: str, state: str, size: tuple[int, int],
         }
         if dialog:
             dialog.close()
+            dialog.deleteLater()
         window.close()
+        # Destroy the captured window instead of leaving it closed-but-alive:
+        # closed windows keep app-level event filters and timers referencing
+        # them, and a long capture matrix accumulates them until Qt/Python
+        # wrapper teardown crashes. Mirrors the test-suite tearDown pattern.
+        window.deleteLater()
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
         app.processEvents()
+        gc.collect()
         if restore_config is not None:
             from scripts.invoice_fetch.gui import app as app_module
             from scripts.invoice_fetch import credentials as credentials_module

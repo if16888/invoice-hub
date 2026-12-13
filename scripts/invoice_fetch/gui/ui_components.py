@@ -5,26 +5,11 @@ from __future__ import annotations
 
 # ---------------------------------------------------------------------------
 # Shortcut tables (no Qt dependency — always importable)
+# Single source of truth lives in .shortcut_tables; re-exported here for
+# compatibility with existing imports.
 # ---------------------------------------------------------------------------
 
-#: Core shortcuts always visible in the collapsed disclosure summary.
-CORE_SHORTCUTS: tuple[tuple[str, str], ...] = (
-    ("Enter", "通过"),
-    ("Del", "忽略"),
-    ("Ctrl+E", "异常"),
-)
-
-#: Secondary shortcuts shown only when disclosure is expanded.
-SECONDARY_SHORTCUTS: tuple[tuple[str, str], ...] = (
-    ("↑ / ↓", "切换发票"),
-    ("Ctrl+G", "当前发票加入报销组"),
-    ("Ctrl+F", "搜索"),
-    ("F11", "预览全屏"),
-    ("Ctrl+I", "导入"),
-    ("Ctrl+U", "扫码上传"),
-    ("Ctrl+M", "邮箱同步"),
-    ("Ctrl+R", "刷新"),
-)
+from .shortcut_tables import CORE_SHORTCUTS, SECONDARY_SHORTCUTS  # noqa: F401
 
 
 try:
@@ -249,6 +234,14 @@ if _HAS_QT:
             value = str(text or "—")
             self.setText(value)
             self.setToolTip("" if value == "—" else value)
+
+        def minimumSizeHint(self):
+            # QLabel's default minimum height is 0, so form/layout passes
+            # that run before the baseline polish can squeeze the row below
+            # the font height and clip the glyphs (observed 9px rows for a
+            # 15px font during settings first paint).
+            hint = super().minimumSizeHint()
+            return QSize(hint.width(), max(hint.height(), self.fontMetrics().height()))
 
         def contextMenuEvent(self, event):
             menu = QMenu(self)

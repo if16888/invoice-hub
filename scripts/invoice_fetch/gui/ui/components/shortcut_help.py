@@ -6,22 +6,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from ..theme import Theme
 
-CORE_SHORTCUTS: tuple[tuple[str, str], ...] = (
-    ("Enter", "通过"),
-    ("Del", "忽略"),
-    ("Ctrl+E", "异常"),
-)
-
-SECONDARY_SHORTCUTS: tuple[tuple[str, str], ...] = (
-    ("↑ / ↓", "切换发票"),
-    ("Ctrl+G", "当前发票加入报销组"),
-    ("Ctrl+F", "搜索"),
-    ("F11", "预览全屏"),
-    ("Ctrl+I", "导入"),
-    ("Ctrl+U", "扫码上传"),
-    ("Ctrl+M", "邮箱同步"),
-    ("Ctrl+R", "刷新"),
-)
+# Single source of truth: gui.shortcut_tables (shared with ui_components).
+from ...shortcut_tables import CORE_SHORTCUTS, SECONDARY_SHORTCUTS  # noqa: F401
 
 
 class ShortcutHelp(QFrame):

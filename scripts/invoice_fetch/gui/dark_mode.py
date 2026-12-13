@@ -2,8 +2,8 @@
 
 P2-17: the product keeps one QSS source (styles.build_canonical_application_stylesheet)
 and derives a dark rendering from the same literals. Opt in with
-INVOICE_HUB_THEME=dark (or let the platform color scheme decide once that is
-validated on real devices); the light path is unchanged.
+INVOICE_HUB_THEME=dark or the 外观 setting in 安全与隐私 (persisted in the
+workbench settings); the light path is unchanged.
 """
 
 from __future__ import annotations
@@ -78,20 +78,71 @@ def dark_palette() -> QPalette:
     return palette
 
 
-def apply_app_theme(app) -> bool:
-    """Apply the dark palette when opted in; returns True when dark is active."""
-    if app is None or not prefers_dark():
+def _stored_dark() -> bool | None:
+    """User theme choice persisted from the settings UI, if any."""
+    try:
+        from .workbench_settings import workbench_settings
+
+        settings = workbench_settings()
+        if settings.contains("theme/dark"):
+            return bool(settings.value("theme/dark", False, type=bool))
+    except Exception:
+        return None
+    return None
+
+
+def initial_dark() -> bool:
+    """Startup theme: explicit UI choice wins, then the env opt-in."""
+    stored = _stored_dark()
+    return stored if stored is not None else prefers_dark()
+
+
+def set_app_theme(app, dark: bool) -> bool:
+    """Apply light/dark at runtime, idempotently.
+
+    The pre-mapping stylesheet and palette are cached on first use so
+    toggling back to light restores the exact originals instead of
+    re-mapping an already-mapped stylesheet.
+    """
+    if app is None:
         return False
-    base = app.styleSheet()
-    if base:
-        app.setStyleSheet(dark_stylesheet(base))
-    app.setPalette(dark_palette())
-    return True
+    base = app.property("_ih_base_stylesheet")
+    if base is None:
+        base = app.styleSheet()
+        app.setProperty("_ih_base_stylesheet", base)
+        app.setProperty("_ih_base_palette", QPalette(app.palette()))
+    if dark:
+        if base:
+            app.setStyleSheet(dark_stylesheet(base))
+        app.setPalette(dark_palette())
+    else:
+        app.setStyleSheet(base)
+        saved_palette = app.property("_ih_base_palette")
+        if saved_palette is not None:
+            app.setPalette(saved_palette)
+    app.setProperty("_ih_dark", bool(dark))
+    return bool(dark)
+
+
+def is_dark(app) -> bool:
+    if app is None:
+        return initial_dark()
+    return bool(app.property("_ih_dark"))
+
+
+def apply_app_theme(app) -> bool:
+    """Apply the startup theme; returns True when dark is active."""
+    if app is None:
+        return False
+    return set_app_theme(app, initial_dark())
 
 
 __all__ = [
     "DARK_COLOR_MAP",
     "apply_app_theme",
+    "set_app_theme",
+    "is_dark",
+    "initial_dark",
     "dark_palette",
     "dark_stylesheet",
     "prefers_dark",

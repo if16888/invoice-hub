@@ -2795,13 +2795,22 @@ class InvoiceDetailPanel(QWidget):
         self.lbl_buyer_warning_title = QLabel("购买方信息提醒")
         self.lbl_buyer_warning_title.setProperty("role", "caption")
         self.lbl_buyer_warning_title.hide()
-        summary_layout.addWidget(self.lbl_buyer_warning_title)
-        summary_layout.addWidget(self.lbl_buyer_warning)
         self.btn_buyer_warning_detail = make_button("查看全部", variant="secondary", min_width=72)
         self.btn_buyer_warning_detail.setToolTip("查看完整的购买方警告")
+        self.btn_buyer_warning_detail.setFixedHeight(28)
         self.btn_buyer_warning_detail.hide()
         self.btn_buyer_warning_detail.clicked.connect(self._show_full_buyer_warning)
-        summary_layout.addWidget(self.btn_buyer_warning_detail)
+        # Title and its detail action share one row: a separate full-width
+        # button row below the warning cost ~40px of the fixed summary
+        # height that the fields below need at 768px window heights.
+        buyer_warning_title_row = QHBoxLayout()
+        buyer_warning_title_row.setContentsMargins(0, 0, 0, 0)
+        buyer_warning_title_row.setSpacing(8)
+        buyer_warning_title_row.addWidget(self.lbl_buyer_warning_title)
+        buyer_warning_title_row.addStretch(1)
+        buyer_warning_title_row.addWidget(self.btn_buyer_warning_detail)
+        summary_layout.addLayout(buyer_warning_title_row)
+        summary_layout.addWidget(self.lbl_buyer_warning)
 
 
 
@@ -2830,8 +2839,8 @@ class InvoiceDetailPanel(QWidget):
 
 
         self.inline_review_layout.setSpacing(10)
-        self.btn_app = make_button("通过", variant="primary", tooltip="通过后自动进入下一张 · 快捷键：Enter")
-        self.btn_app.setFixedHeight(42)
+        self.btn_app = make_button("通过并下一张", variant="primary", tooltip="通过后自动进入下一张 · 快捷键：Enter")
+        self.btn_app.setFixedHeight(38)
         self.btn_app.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
 
@@ -2849,7 +2858,7 @@ class InvoiceDetailPanel(QWidget):
 
 
         self.btn_ign = make_button("忽略", variant="secondary", tooltip="快捷键：Del")
-        self.btn_ign.setFixedHeight(42)
+        self.btn_ign.setFixedHeight(38)
         self.btn_ign.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
 
@@ -2868,7 +2877,7 @@ class InvoiceDetailPanel(QWidget):
 
         self.btn_err = make_button("异常", variant="secondary", tooltip="快捷键：Ctrl+E")
         self.btn_err.setProperty("tone", "warning")
-        self.btn_err.setFixedHeight(42)
+        self.btn_err.setFixedHeight(38)
         self.btn_err.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
 
@@ -3154,10 +3163,12 @@ class InvoiceDetailPanel(QWidget):
         core_title_row.addWidget(self.lbl_dirty_hint)
 
         self.btn_edit_fields = make_button("编辑", variant="secondary", min_width=64)
+        self.btn_edit_fields.setFixedHeight(30)
         self.btn_edit_fields.setToolTip("在单任务弹窗中编辑当前发票字段")
         self.btn_edit_fields.clicked.connect(self._open_edit_dialog)
         core_title_row.addWidget(self.btn_edit_fields)
         self.btn_seller_preferences = make_button("分类记忆", variant="secondary", min_width=80)
+        self.btn_seller_preferences.setFixedHeight(30)
         self.btn_seller_preferences.setToolTip("查看或删除商户分类记忆；已有发票分类保持不变")
         self.btn_seller_preferences.clicked.connect(self._cb.on_manage_seller_categories)
         core_title_row.addWidget(self.btn_seller_preferences)

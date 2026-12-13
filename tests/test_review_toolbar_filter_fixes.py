@@ -39,7 +39,7 @@ class ReviewToolbarFilterFixesTests(unittest.TestCase):
         return window
 
 
-    def test_header_center_sorts_and_right_edge_funnel_opens_filter(self):
+    def test_header_center_sorts_and_left_arrow_opens_filter(self):
         with tempfile.TemporaryDirectory() as td:
             window = self.make_window(td)
             try:
@@ -61,12 +61,9 @@ class ReviewToolbarFilterFixesTests(unittest.TestCase):
                     self.assertIsNone(getattr(window, "_column_filter_popup", None))
                     self.assertEqual(header.sortIndicatorSection(), section)
 
-                    # The right-edge funnel zone opens the column filter popup.
-                    edge_x = (
-                        header.sectionViewportPosition(section)
-                        + header.sectionSize(section)
-                        - 6
-                    )
+                    # The left-edge arrow zone (where the filter icon is
+                    # painted) opens the column filter popup.
+                    edge_x = header.sectionViewportPosition(section) + 6
                     QTest.mouseClick(
                         header.viewport(),
                         Qt.LeftButton,
