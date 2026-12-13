@@ -1545,8 +1545,7 @@ def _compact_status_filters(window) -> None:
     sort_hint = getattr(window, "lbl_record_sort", None)
     if sort_hint is not None:
         sort_hint.setText("")
-        sort_hint.setToolTip("点击列标题排序；标题左侧箭头筛选")
-        sort_hint.setToolTip("点击任意列标题筛选；拖动列边界调整宽度")
+        sort_hint.setToolTip("点击列标题排序；点击标题左侧箭头筛选；拖动列边界调整宽度")
 
 
 def _decorate_column_headers(window) -> None:
