@@ -1837,6 +1837,26 @@ def apply_review_attachment_action_fix(page: QWidget | None) -> None:
 ReviewStage = tuple[str, Callable[[QWidget], None]]
 
 
+def _apply_visual_language_v11(page: QWidget) -> None:
+    """Apply the shared v1.1 visual language to the page's real window.
+
+    The merged stage receives the review page widget, while the sidebar and
+    the status segmented control live on the main window. Resolve the window
+    first (mirroring the retired ``apply_design_system_v11`` semantics) so
+    the production assembly keeps styling the navigation and the filter bar
+    instead of silently no-opping on the unmounted page.
+    """
+    from .page_layouts import apply_sidebar_visual_language
+
+    if page is None or not isValid(page):
+        return
+    window = page.window()
+    if window is None or not isValid(window):
+        return
+    apply_sidebar_visual_language(window)
+    apply_review_status_segmented_control(window)
+
+
 REVIEW_BASELINE_STAGES: tuple[ReviewStage, ...] = (
     ("workspace_baseline", apply_review_workspace_baseline),
     ("toolbar_and_filters", apply_review_toolbar_filter_fixes),
@@ -1852,8 +1872,9 @@ REVIEW_BASELINE_STAGES: tuple[ReviewStage, ...] = (
     # cross-workflow buttons or expand the buyer warning again.
     ("task_ownership", apply_design_v1_review_task_closure),
     # Keep the established Design System contract: visual language is the final
-    # Review baseline stage.
-    ("visual_language_v11", lambda page: apply_review_status_segmented_control(page)),
+    # Review baseline stage. Sidebar and segmented control are applied to the
+    # page's window, not to the page widget itself.
+    ("visual_language_v11", _apply_visual_language_v11),
 )
 
 

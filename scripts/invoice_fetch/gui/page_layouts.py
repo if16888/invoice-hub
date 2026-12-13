@@ -20,10 +20,7 @@ from .hci_v1 import (
     schedule_task_flow_hci_closure,
     schedule_task_flow_hci_v1,
 )
-from .review_layout import (
-    apply_review_status_segmented_control,
-    schedule_review_baseline_pipeline,
-)
+from .review_layout import schedule_review_baseline_pipeline
 from .review_queue_semantics import schedule_task_flow_review_scope_semantics
 from .selection_surfaces import schedule_selection_surface_contracts
 from .settings_common import (
@@ -147,8 +144,11 @@ class _PageLayoutContract:
         layout.setAlignment(Qt.AlignTop)
         QTimer.singleShot(0, lambda p=page: apply_global_design_baseline(p))
         schedule_selection_surface_contracts(page)
-        apply_sidebar_visual_language(page)
-        apply_review_status_segmented_control(page)
+        # The v1.1 visual language (sidebar + review segmented control) is not
+        # applied here: pages are constructed before they are mounted, so
+        # ``page`` has no window yet and these calls could only silently
+        # no-op. The review baseline pipeline's final ``visual_language_v11``
+        # stage owns that contract on the real main window.
         return layout
 
     @classmethod
