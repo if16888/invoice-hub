@@ -559,6 +559,130 @@ class InvoiceWorkflowTests(unittest.TestCase):
             self.assertTrue(src.exists())
             self.assertEqual(managed_files, [])
 
+    def test_import_local_evidence_conflict_preserves_links_and_deleted_evidence(self):
+        # The evidence-key guard must also leave relationships untouched:
+        # a linked evidence row keeps its invoice_evidence_relations rows,
+        # and a soft-deleted evidence row is not restored by the conflict.
+        def parsed_info(number: str, invoice_date: str) -> InvoiceInfo:
+            return InvoiceInfo(
+                invoice_number=number,
+                invoice_code="031002500111",
+                invoice_date=invoice_date,
+                total_amount="42.00",
+                seller_name="12306",
+                invoice_type="电子发票",
+                parse_success=True,
+            )
+
+        def seed_visible(db, number: str) -> int:
+            db._conn.execute(
+                "INSERT INTO invoices (invoice_number, total_amount, seller_name,"
+                " invoice_date, invoice_type, review_status, attachment_path)"
+                " VALUES (?, '99.00', '12306', '2026-02-02', '电子发票',"
+                " 'to_review', 'attachments/seed_visible.pdf')",
+                (number,),
+            )
+            return db._conn.execute(
+                "SELECT id FROM invoices WHERE invoice_number = ? AND total_amount = '99.00'",
+                (number,),
+            ).fetchone()["id"]
+
+        def seed_evidence(db, number: str, *, deleted: bool = False) -> int:
+            db._conn.execute(
+                "INSERT INTO invoices (record_role, invoice_type, review_status,"
+                " invoice_number, total_amount, seller_name, invoice_date, attachment_path, is_deleted)"
+                " VALUES ('evidence', '证明材料', 'ignored', ?, '42.00', '12306',"
+                " '2026-01-01', 'attachments/seed_hidden.pdf', ?)",
+                (number, 1 if deleted else 0),
+            )
+            return db._conn.execute(
+                "SELECT id FROM invoices WHERE record_role = 'evidence' AND invoice_number = ?",
+                (number,),
+            ).fetchone()["id"]
+
+        def row_snapshot(db, row_id: int) -> dict:
+            return dict(db._conn.execute(
+                "SELECT * FROM invoices WHERE id = ?", (row_id,)
+            ).fetchone())
+
+        def relation_snapshot(db) -> list[dict]:
+            return [
+                dict(r) for r in db._conn.execute(
+                    "SELECT * FROM invoice_evidence_relations ORDER BY invoice_id, evidence_id"
+                ).fetchall()
+            ]
+
+        with self.subTest(scenario="linked evidence keeps its relations"):
+            with tempfile.TemporaryDirectory() as td:
+                base = Path(td)
+                runtime = base / "runtime"
+                import_dir = base / "local_invoices"
+                import_dir.mkdir()
+                src = import_dir / "invoice.pdf"
+                src.write_bytes(b"%PDF- linked evidence conflict bytes")
+                with InvoiceDB(runtime / "invoices.db") as db, patch.object(cli, "RUNTIME_DIR", runtime):
+                    visible_id = seed_visible(db, "12345678")
+                    evidence_id = seed_evidence(db, "12345678")
+                    db._conn.commit()
+                    self.assertTrue(db.link_evidence_to_invoice(visible_id, evidence_id))
+                    relations_before = relation_snapshot(db)
+                    self.assertEqual(len(relations_before), 1)
+                    evidence_before = row_snapshot(db, evidence_id)
+                    visible_before = row_snapshot(db, visible_id)
+
+                    count = cli._import_local_directory(
+                        import_dir=import_dir, db=db,
+                        parser=StaticParser(parsed_info("12345678", "2026-06-20")),
+                        categories={"transport": {"keywords": ["12306"], "extra_name": ""}},
+                        att_dir=runtime / "attachments",
+                        include_desktop_failure_details=True,
+                    )
+                    evidence_after = row_snapshot(db, evidence_id)
+                    visible_after = row_snapshot(db, visible_id)
+                    relations_after = relation_snapshot(db)
+
+                self.assertEqual(count.get("failed"), 1)
+                self.assertEqual(count.get("duplicates"), 0)
+                self.assertEqual(count.get("conflicts"), 0)
+                self.assertEqual(relations_after, relations_before)
+                self.assertEqual(evidence_after, evidence_before)
+                self.assertEqual(visible_after, visible_before)
+                self.assertTrue(src.exists())
+
+        with self.subTest(scenario="deleted evidence is not restored"):
+            with tempfile.TemporaryDirectory() as td:
+                base = Path(td)
+                runtime = base / "runtime"
+                import_dir = base / "local_invoices"
+                import_dir.mkdir()
+                src = import_dir / "invoice.pdf"
+                src.write_bytes(b"%PDF- deleted evidence conflict bytes")
+                with InvoiceDB(runtime / "invoices.db") as db, patch.object(cli, "RUNTIME_DIR", runtime):
+                    visible_id = seed_visible(db, "87654321")
+                    evidence_id = seed_evidence(db, "87654321", deleted=True)
+                    db._conn.commit()
+                    relations_before = relation_snapshot(db)
+                    evidence_before = row_snapshot(db, evidence_id)
+                    self.assertEqual(evidence_before["is_deleted"], 1)
+
+                    count = cli._import_local_directory(
+                        import_dir=import_dir, db=db,
+                        parser=StaticParser(parsed_info("87654321", "2026-06-20")),
+                        categories={"transport": {"keywords": ["12306"], "extra_name": ""}},
+                        att_dir=runtime / "attachments",
+                        include_desktop_failure_details=True,
+                    )
+                    evidence_after = row_snapshot(db, evidence_id)
+                    relations_after = relation_snapshot(db)
+
+                self.assertEqual(count.get("failed"), 1)
+                self.assertEqual(count.get("duplicates"), 0)
+                self.assertEqual(count.get("conflicts"), 0)
+                self.assertEqual(relations_after, relations_before)
+                self.assertEqual(evidence_after, evidence_before)
+                self.assertEqual(evidence_after["is_deleted"], 1)
+                self.assertTrue(src.exists())
+
     def test_import_local_directory_reports_failed_when_conflict_insert_is_rejected(self):
         # Defense in depth: if the conflict insert is still rejected (for
         # example by a concurrent writer the pre-check could not see), the
