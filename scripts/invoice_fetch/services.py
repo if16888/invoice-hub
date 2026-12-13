@@ -38,6 +38,7 @@ from .invoice_parser import (
 from .pdf_boundary import extract_pdf_text
 from .link_downloader import LinkDownloader, extract_html_from_message
 from .db import InvoiceDB, is_pending_evidence_invoice
+from .evidence import is_evidence_record
 from .excel_export import export_excel
 from .log_privacy import (
     PrivacyLogFilter,
@@ -1249,6 +1250,7 @@ class LocalImportItemResult:
     source_name: str = ""
     duplicate_kind: str = ""
     match_flags: tuple[tuple[str, bool], ...] = ()
+    failure_reason: str = ""
 
     def __iter__(self):
         return iter((self.status, self.invoice_id))
@@ -2191,11 +2193,12 @@ def _import_local_pdf(
             )
             # The conflict record below reuses the import's uniqueness key
             # (invoice_number + total_amount + seller_name). When that key is
-            # already stored - including evidence / pending-link records that
-            # the invoice lookups cannot see - the insert can only fail against
-            # the UNIQUE constraint, silently losing the record together with
-            # its moved attachment. Route such imports through the existing
-            # record's date-difference review instead of the doomed insert.
+            # already stored, the insert can only fail against the UNIQUE
+            # constraint, silently losing the record together with its moved
+            # attachment. When the key holder is an invoice, route the import
+            # through its date-difference review instead of the doomed
+            # insert. When the holder is an evidence/material record, never
+            # refresh it with invoice data: fail honestly (below).
             existing_by_key = (
                 db.find_invoice_by_unique_fields(
                     info.invoice_number, info.total_amount, info.seller_name,
@@ -2204,6 +2207,35 @@ def _import_local_pdf(
                 if info.invoice_number
                 else None
             )
+            if existing_by_key is not None and is_evidence_record(existing_by_key):
+                # Evidence/material records own the unique key but are not
+                # invoices: never refresh or restore them with invoice parse
+                # data. That would corrupt the evidence identity (and its
+                # links) while the new invoice vanished into a row the
+                # review queue cannot approve. Report failed honestly; the
+                # evidence record and its relations stay untouched.
+                _log.warning(
+                    "  本地导入冲突被证据材料占用唯一键，未入库: %s evidence_id=%s (%s)",
+                    mask_invoice_number(info.invoice_number),
+                    existing_by_key["id"],
+                    mask_filename(source_name),
+                )
+                try:
+                    if not preserve_source_path:
+                        file_path.unlink()
+                except OSError:
+                    pass
+                return LocalImportItemResult(
+                    status="failed",
+                    invoice_id=None,
+                    created=False,
+                    restored=False,
+                    reviewable=False,
+                    failure_reason=(
+                        "与已有证明材料记录的唯一键冲突（发票号/金额/销售方相同），"
+                        "未能作为发票入库；证明材料记录未被修改，请处理该记录后重新导入。"
+                    ),
+                )
             if existing_by_key is not None:
                 existing_by_key = _restore_existing_invoice_if_deleted(
                     db, existing_by_key, "本地导入冲突"
@@ -2328,6 +2360,10 @@ def _import_local_pdf(
                     created=False,
                     restored=False,
                     reviewable=False,
+                    failure_reason=(
+                        "发票号相同但金额/销售方/日期不一致，冲突记录未能入库"
+                        "（唯一键已被占用），请人工核对已有记录后重新导入。"
+                    ),
                 )
             return LocalImportItemResult(
                 status="conflict",
@@ -2415,6 +2451,10 @@ def _import_local_pdf(
             created=False,
             restored=False,
             reviewable=False,
+            failure_reason=(
+                "发票号、金额与销售方与已有记录相同，唯一键已被占用，未能入库；"
+                "请核对已有记录后重新导入。"
+            ),
         )
     return LocalImportItemResult(
         status="added",
@@ -2557,7 +2597,7 @@ def _import_local_directory(
             deferred_evidence.append((res, src))
             return
         if res.status == "failed":
-            record_failure(src, "文件处理失败。请确认原件可正常打开，再重新导入。")
+            record_failure(src, res.failure_reason or "文件处理失败。请确认原件可正常打开，再重新导入。")
         elif res.status in stats:
             stats[res.status] += 1
         else:

@@ -406,12 +406,11 @@ class InvoiceWorkflowTests(unittest.TestCase):
             )
             self.assertEqual(orphan_files, [])
 
-    def test_import_local_directory_same_key_conflict_routes_to_existing_record_review(self):
-        # The conflict record reuses the import's uniqueness key. When a stored
-        # record (here an evidence-role row invisible to the invoice lookups)
-        # already owns that key, the old code inserted anyway, hit the UNIQUE
-        # constraint, silently lost the conflict record and orphaned the moved
-        # attachment while the batch still reported conflicts=1.
+    def test_import_local_directory_evidence_key_holder_is_not_mutated(self):
+        # The conflict record reuses the import's uniqueness key. When an
+        # evidence/material record owns that key, the import must fail
+        # honestly: the evidence row (and its links) stay byte-identical,
+        # no phantom duplicate/conflict is claimed, and no orphan remains.
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             runtime = base / "runtime"
@@ -421,12 +420,12 @@ class InvoiceWorkflowTests(unittest.TestCase):
             src.write_bytes(b"%PDF- regenerated file, only the date differs")
             with InvoiceDB(runtime / "invoices.db") as db, patch.object(cli, "RUNTIME_DIR", runtime):
                 # A material record that carries the import's uniqueness key
-                # but stays invisible to find_invoice_by_unique_fields.
+                # but stays invisible to the invoice lookups.
                 db._conn.execute(
                     "INSERT INTO invoices (record_role, invoice_type, review_status,"
                     " invoice_number, total_amount, seller_name, invoice_date, attachment_path)"
                     " VALUES ('evidence', '证明材料', 'ignored', '12345678', '42.00', '12306',"
-                    " '', 'attachments/seed_hidden.pdf')"
+                    " '2026-01-01', 'attachments/seed_hidden.pdf')"
                 )
                 # The newest same-number invoice differs, so the import enters
                 # the conflict branch.
@@ -440,6 +439,9 @@ class InvoiceWorkflowTests(unittest.TestCase):
                 key_holder_id = db._conn.execute(
                     "SELECT id FROM invoices WHERE record_role='evidence'"
                 ).fetchone()["id"]
+                evidence_before = dict(db._conn.execute(
+                    "SELECT * FROM invoices WHERE id = ?", (key_holder_id,)
+                ).fetchone())
 
                 count = cli._import_local_directory(
                     import_dir=import_dir, db=db,
@@ -454,31 +456,107 @@ class InvoiceWorkflowTests(unittest.TestCase):
                     )),
                     categories={"transport": {"keywords": ["12306"], "extra_name": ""}},
                     att_dir=runtime / "attachments",
+                    include_desktop_failure_details=True,
                 )
                 conflict_rows = [
                     r for r in db.get_all_invoices(include_deleted=True)
                     if r["invoice_type"] == "本地导入冲突"
                 ]
-                key_holder = db.get_invoice(key_holder_id)
+                evidence_after = dict(db._conn.execute(
+                    "SELECT * FROM invoices WHERE id = ?", (key_holder_id,)
+                ).fetchone())
+                visible_rows = db.get_all_invoices()
                 managed_files = [
                     str(p.relative_to(runtime))
                     for p in (runtime / "attachments").rglob("*")
-                    if p.is_file()
+                    if p.is_file() and "local_import" not in p.parts
                 ]
 
+            self.assertEqual(count.get("failed"), 1)
+            self.assertEqual(count.get("duplicates"), 0)
             self.assertEqual(count.get("conflicts"), 0)
-            self.assertEqual(count.get("failed"), 0)
-            self.assertEqual(count.get("duplicates"), 1)
+            self.assertEqual(count.get("added"), 0)
+            self.assertEqual(count["duplicate_outcomes"], [])
             self.assertEqual(conflict_rows, [])
-            # The item is honestly tied to the record that owns the key, and
-            # the date difference is surfaced for review.
-            self.assertEqual(count["duplicate_outcomes"][0]["existing_invoice_id"], key_holder_id)
-            self.assertEqual(count["duplicate_outcomes"][0]["duplicate_kind"], "invoice_identity")
-            self.assertFalse(
-                count["duplicate_outcomes"][0]["reason_flags"]["invoice_date_match"]
-            )
-            self.assertEqual(key_holder["invoice_date"], "2026-06-20")
-            # No attachment was moved, so no orphan file exists.
+            # The evidence record is completely untouched: in particular its
+            # date was NOT overwritten with the new invoice's date.
+            self.assertEqual(evidence_after, evidence_before)
+            self.assertEqual(evidence_after["invoice_date"], "2026-01-01")
+            # The visible same-number invoice is also untouched.
+            self.assertEqual(len(visible_rows), 1)
+            self.assertEqual(visible_rows[0]["total_amount"], "99.00")
+            self.assertEqual(visible_rows[0]["invoice_date"], "2026-02-02")
+            # The failure reason names the evidence-key cause, and the
+            # original file in the import folder is preserved for retry.
+            self.assertEqual(len(count["failure_details"]), 1)
+            self.assertIn("证明材料", count["failure_details"][0]["reason"])
+            self.assertTrue(src.exists())
+            self.assertEqual(managed_files, [])
+
+    def test_import_local_directory_evidence_only_key_conflict_fails_without_new_invoice(self):
+        # Evidence-only conflict: no visible invoice shares the number, so
+        # the import takes the normal insert path, hits the UNIQUE key owned
+        # by the evidence record, rolls the attachment move back and reports
+        # failed. The evidence row stays untouched and no invoice appears.
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            runtime = base / "runtime"
+            import_dir = base / "local_invoices"
+            import_dir.mkdir()
+            src = import_dir / "invoice.pdf"
+            src.write_bytes(b"%PDF- evidence only conflict bytes")
+            with InvoiceDB(runtime / "invoices.db") as db, patch.object(cli, "RUNTIME_DIR", runtime):
+                db._conn.execute(
+                    "INSERT INTO invoices (record_role, invoice_type, review_status,"
+                    " invoice_number, total_amount, seller_name, invoice_date, attachment_path)"
+                    " VALUES ('evidence', '证明材料', 'ignored', '12345678', '42.00', '12306',"
+                    " '2026-01-01', 'attachments/seed_hidden.pdf')"
+                )
+                db._conn.commit()
+                key_holder_id = db._conn.execute(
+                    "SELECT id FROM invoices WHERE record_role='evidence'"
+                ).fetchone()["id"]
+                evidence_before = dict(db._conn.execute(
+                    "SELECT * FROM invoices WHERE id = ?", (key_holder_id,)
+                ).fetchone())
+
+                count = cli._import_local_directory(
+                    import_dir=import_dir, db=db,
+                    parser=StaticParser(InvoiceInfo(
+                        invoice_number="12345678",
+                        invoice_code="031002500111",
+                        invoice_date="2026-06-20",
+                        total_amount="42.00",
+                        seller_name="12306",
+                        invoice_type="电子发票",
+                        parse_success=True,
+                    )),
+                    categories={"transport": {"keywords": ["12306"], "extra_name": ""}},
+                    att_dir=runtime / "attachments",
+                    include_desktop_failure_details=True,
+                )
+                evidence_after = dict(db._conn.execute(
+                    "SELECT * FROM invoices WHERE id = ?", (key_holder_id,)
+                ).fetchone())
+                all_rows = [
+                    dict(r) for r in db._conn.execute("SELECT * FROM invoices").fetchall()
+                ]
+                managed_files = [
+                    str(p.relative_to(runtime))
+                    for p in (runtime / "attachments").rglob("*")
+                    if p.is_file() and "local_import" not in p.parts
+                ]
+
+            self.assertEqual(count.get("failed"), 1)
+            self.assertEqual(count.get("added"), 0)
+            self.assertEqual(count.get("duplicates"), 0)
+            self.assertEqual(count.get("conflicts"), 0)
+            self.assertEqual(evidence_after, evidence_before)
+            self.assertEqual(len(all_rows), 1)
+            self.assertEqual(all_rows[0]["record_role"], "evidence")
+            self.assertEqual(len(count["failure_details"]), 1)
+            self.assertIn("唯一键", count["failure_details"][0]["reason"])
+            self.assertTrue(src.exists())
             self.assertEqual(managed_files, [])
 
     def test_import_local_directory_reports_failed_when_conflict_insert_is_rejected(self):
