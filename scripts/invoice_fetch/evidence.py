@@ -213,7 +213,7 @@ class EvidenceStoreMixin:
             (evidence_id,),
         ))
 
-    def is_registered_evidence_path(self, path, runtime_dir) -> bool:
+    def find_registered_evidence_source(self, path, runtime_dir) -> dict | None:
         from pathlib import Path
         incoming = path_key(Path(path).resolve())
         for source in self.list_evidence_sources(include_deleted=True):
@@ -224,8 +224,11 @@ class EvidenceStoreMixin:
             if not candidate.is_absolute():
                 candidate = Path(runtime_dir) / candidate
             if path_key(candidate.resolve()) == incoming:
-                return True
-        return False
+                return source
+        return None
+
+    def is_registered_evidence_path(self, path, runtime_dir) -> bool:
+        return self.find_registered_evidence_source(path, runtime_dir) is not None
 
     def _refresh_evidence_consumers(self, evidence_id: int) -> None:
         for invoice_id in self.evidence_consumers(evidence_id):
@@ -234,6 +237,26 @@ class EvidenceStoreMixin:
     def _with_evidence(self, invoice: dict) -> dict:
         invoice["linked_evidence"] = self.list_invoice_evidence(invoice["id"])
         return invoice
+
+    def _with_evidence_many(self, invoices: list[dict]) -> list[dict]:
+        """Hydrate relations in bounded batches instead of one query per invoice."""
+        ids = list(dict.fromkeys(int(row["id"]) for row in invoices))
+        by_invoice = {}
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows = _rows(self._conn,
+                "SELECT e.*, r.invoice_id AS _parent_id, r.created_at AS linked_at, "
+                "e.id AS evidence_id, counts.linked_count "
+                "FROM invoice_evidence_relations r JOIN invoices e ON e.id=r.evidence_id "
+                "JOIN (SELECT evidence_id, COUNT(*) AS linked_count FROM invoice_evidence_relations "
+                "GROUP BY evidence_id) counts ON counts.evidence_id=e.id "
+                f"WHERE r.invoice_id IN ({placeholders}) ORDER BY r.created_at, e.id", batch)
+            for row in rows:
+                by_invoice.setdefault(row.pop("_parent_id"), []).append(row)
+        for invoice in invoices:
+            invoice["linked_evidence"] = by_invoice.get(invoice["id"], [])
+        return invoices
 
     def link_evidence_to_invoices(self, invoice_ids, evidence_ids) -> int:
         """Associate explicit IDs across any source, all-or-nothing and reusable."""

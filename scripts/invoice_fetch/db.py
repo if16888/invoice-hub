@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from . import review_status
 from .log_privacy import mask_invoice_number, mask_mailbox_key
-from .review_query import ReviewColumnFilter, ReviewQuery
+from .review_query import ReviewColumnFilter, ReviewQuery, recent_three_months_start
 from .evidence import (
     EvidenceStoreMixin, is_evidence_record, material_paths, path_key,
     refresh_material_projection, replace_material_paths, visible_invoice_sql,
@@ -812,17 +812,21 @@ class InvoiceDB(EvidenceStoreMixin):
         row = self._conn.execute(sql, (invoice_number, total_amount)).fetchone()
         return dict(row) if row else None
 
-    def find_invoice_by_number(self, invoice_number: str, include_deleted: bool = False) -> dict | None:
-        """Find the most recent invoice with the same invoice number."""
+    def find_invoices_by_number(self, invoice_number: str, include_deleted: bool = False) -> list[dict]:
+        """Return every matching financial invoice, newest first."""
         if not invoice_number:
-            return None
+            return []
         sql = "SELECT * FROM invoices WHERE invoice_number = ?"
         sql += " AND record_role='invoice' AND COALESCE(invoice_type,'')!='待关联证明材料'"
         if not include_deleted:
             sql += " AND is_deleted = 0"
-        sql += " ORDER BY id DESC LIMIT 1"
-        row = self._conn.execute(sql, (invoice_number,)).fetchone()
-        return dict(row) if row else None
+        rows = self._conn.execute(sql + " ORDER BY id DESC", (invoice_number,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def find_invoice_by_number(self, invoice_number: str, include_deleted: bool = False) -> dict | None:
+        """Find the most recent invoice with the same invoice number."""
+        matches = self.find_invoices_by_number(invoice_number, include_deleted=include_deleted)
+        return matches[0] if matches else None
 
     def find_invoice_by_seller_and_amount(self, seller_name: str, total_amount: str = "", include_deleted: bool = False) -> dict | None:
         """Find the most recent invoice with the same seller and amount."""
@@ -978,43 +982,49 @@ class InvoiceDB(EvidenceStoreMixin):
 
     def soft_delete_invoice(self, invoice_id: int) -> bool:
         """Soft delete an invoice by setting is_deleted = 1."""
-        if not self._require_invoice_editable(invoice_id):
-            return False
-        row = self._conn.execute("SELECT 1 FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
-        if not row:
-            return False
         with self._atomic_savepoint():
-            self._conn.execute("UPDATE invoices SET is_deleted = 1 WHERE id = ?", (invoice_id,))
-            self._refresh_evidence_consumers(invoice_id)
-        return True
+            self._conn.execute("UPDATE invoices SET id=id WHERE 0")
+            if not self._require_invoice_editable(invoice_id):
+                return False
+            row = self._conn.execute("SELECT 1 FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+            if not row:
+                return False
+            with self._atomic_savepoint():
+                self._conn.execute("UPDATE invoices SET is_deleted = 1 WHERE id = ?", (invoice_id,))
+                self._refresh_evidence_consumers(invoice_id)
+            return True
 
     def delete_invoice_permanently(self, invoice_id: int) -> bool:
         """Delete an invoice row entirely."""
-        if not self._require_invoice_editable(invoice_id):
-            return False
-        row = self._conn.execute("SELECT 1 FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
-        if not row:
-            return False
         with self._atomic_savepoint():
             self._conn.execute("UPDATE invoices SET id=id WHERE 0")
-            if self.evidence_consumers(invoice_id):
-                self._set_last_error("evidence_in_use")
+            if not self._require_invoice_editable(invoice_id):
                 return False
-            self._purge_invoice_dependents([invoice_id])
-            self._conn.execute("DELETE FROM invoices WHERE id = ?", (invoice_id,))
-        return True
+            row = self._conn.execute("SELECT 1 FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+            if not row:
+                return False
+            with self._atomic_savepoint():
+                self._conn.execute("UPDATE invoices SET id=id WHERE 0")
+                if self.evidence_consumers(invoice_id):
+                    self._set_last_error("evidence_in_use")
+                    return False
+                self._purge_invoice_dependents([invoice_id])
+                self._conn.execute("DELETE FROM invoices WHERE id = ?", (invoice_id,))
+            return True
 
     def restore_invoice(self, invoice_id: int) -> bool:
         """Restore a soft-deleted invoice by setting is_deleted = 0."""
-        if not self._require_invoice_editable(invoice_id):
-            return False
-        row = self._conn.execute("SELECT 1 FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
-        if not row:
-            return False
         with self._atomic_savepoint():
-            self._conn.execute("UPDATE invoices SET is_deleted = 0 WHERE id = ?", (invoice_id,))
-            self._refresh_evidence_consumers(invoice_id)
-        return True
+            self._conn.execute("UPDATE invoices SET id=id WHERE 0")
+            if not self._require_invoice_editable(invoice_id):
+                return False
+            row = self._conn.execute("SELECT 1 FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+            if not row:
+                return False
+            with self._atomic_savepoint():
+                self._conn.execute("UPDATE invoices SET is_deleted = 0 WHERE id = ?", (invoice_id,))
+                self._refresh_evidence_consumers(invoice_id)
+            return True
 
 
     @staticmethod
@@ -1093,24 +1103,18 @@ class InvoiceDB(EvidenceStoreMixin):
         if status not in review_status.ALL_STATUSES:
             raise ValueError(f"Invalid review status: '{status}'. Must be one of {review_status.ALL_STATUSES}")
 
-        # Check existence
-        inv = self.get_invoice(invoice_id)
-        if not inv:
-            self._set_last_error("not_found")
-            return False
-        if not self._require_invoice_editable(invoice_id):
-            return False
-
-        if status == review_status.APPROVED and is_pending_evidence_invoice(inv):
-            self._set_last_error("evidence_only")
-            return False
-
-        if status == review_status.TO_REVIEW:
-            confirmed_at = ""
-        else:
-            confirmed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
         with self._atomic_savepoint():
+            self._conn.execute("UPDATE invoices SET id=id WHERE 0")
+            inv = self.get_invoice(invoice_id)
+            if not inv:
+                self._set_last_error("not_found")
+                return False
+            if not self._require_invoice_editable(invoice_id):
+                return False
+            if status == review_status.APPROVED and is_pending_evidence_invoice(inv):
+                self._set_last_error("evidence_only")
+                return False
+            confirmed_at = "" if status == review_status.TO_REVIEW else datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             self._conn.execute(
                 "UPDATE invoices SET review_status = ?, confirmed_note = ?, confirmed_at = ? WHERE id = ?",
                 (status, note, confirmed_at, invoice_id)
@@ -1131,6 +1135,15 @@ class InvoiceDB(EvidenceStoreMixin):
                 self._conn.execute(f"ROLLBACK TO {name}")
                 self._conn.execute(f"RELEASE {name}")
             raise
+
+    @contextmanager
+    def automatic_evidence_transaction(self):
+        """Use one snapshot for candidate selection and automatic association."""
+        # File preparation may be slow. Do not reserve the writer until the
+        # actual update. If another connection changes this snapshot, SQLite
+        # rejects the write upgrade rather than committing a stale match.
+        with self._atomic_savepoint():
+            yield
 
     @contextmanager
     def batch_review_transaction(self):
@@ -1162,10 +1175,11 @@ class InvoiceDB(EvidenceStoreMixin):
 
     def update_invoice_note(self, invoice_id: int, note: str) -> bool:
         """Persist a note without rewriting parsed or edited financial fields."""
-        if not self._require_invoice_editable(invoice_id):
-            return False
         try:
             with self._atomic_savepoint():
+                self._conn.execute("UPDATE invoices SET id=id WHERE 0")
+                if not self._require_invoice_editable(invoice_id):
+                    return False
                 cursor = self._conn.execute(
                     "UPDATE invoices SET confirmed_note=? WHERE id=?", (note, invoice_id)
                 )
@@ -1412,11 +1426,12 @@ class InvoiceDB(EvidenceStoreMixin):
         missing_extra: bool,
     ) -> bool:
         """Synchronize evidence flags without changing parsed invoice metadata."""
-        if not self._require_invoice_editable(invoice_id):
-            return False
-        if not self.get_invoice(invoice_id):
-            return False
         with self._atomic_savepoint():
+            self._conn.execute("UPDATE invoices SET id=id WHERE 0")
+            if not self._require_invoice_editable(invoice_id):
+                return False
+            if not self.get_invoice(invoice_id):
+                return False
             self._conn.execute(
                 "UPDATE invoices SET has_extra=?, missing_extra=?, "
                 "evidence_required=MAX(evidence_required,?) WHERE id=?",
@@ -1694,8 +1709,9 @@ class InvoiceDB(EvidenceStoreMixin):
         * 缺证明  : fields and original exist but ``missing_extra`` is set
         * 正常    : everything present
 
-        ``month_amounts`` returns the raw amount strings of the requested month
-        so the caller keeps its Decimal handling (no float rounding in SQL).
+        ``month_invoices`` preserves raw amounts and currencies of financial
+        records. ``month_amounts`` keeps the legacy amount-only projection;
+        neither projection converts currencies or rounds through SQL floats.
         """
         normal = (
             "TRIM(COALESCE(i.invoice_number, '')) <> '' "
@@ -1716,8 +1732,9 @@ class InvoiceDB(EvidenceStoreMixin):
             (review_status.TO_REVIEW, review_status.ERROR),
         ).fetchone()
         month_rows = self._conn.execute(
-            "SELECT i.total_amount FROM invoices i "
-            f"WHERE {visible_invoice_sql()} AND i.is_deleted = 0 "
+            "SELECT i.total_amount, i.currency FROM invoices i "
+            "WHERE i.record_role='invoice' AND COALESCE(i.invoice_type,'')!='待关联证明材料' "
+            "AND i.is_deleted = 0 "
             "AND SUBSTR(TRIM(CASE WHEN COALESCE(i.expense_date, '') <> '' "
             "THEN i.expense_date ELSE COALESCE(i.invoice_date, '') END), 1, 7) = ?",
             (str(month_prefix),),
@@ -1728,6 +1745,7 @@ class InvoiceDB(EvidenceStoreMixin):
             "to_review": int(row["to_review"] if row else 0),
             "error": int(row["error"] if row else 0),
             "month_amounts": [r["total_amount"] for r in month_rows],
+            "month_invoices": [dict(r) for r in month_rows],
         }
 
     @staticmethod
@@ -1853,6 +1871,12 @@ class InvoiceDB(EvidenceStoreMixin):
                     end = (today.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
                 elif column_filter.quick == "last_30_days":
                     start, end = today - timedelta(days=29), today
+                elif column_filter.quick == "last_3_months":
+                    start, end = recent_three_months_start(today), today
+                    # Reject noncanonical/invalid ISO days instead of letting
+                    # SQLite normalize them into this reimbursement range.
+                    prefix = f"substr({expression}, 1, 10)"
+                    clauses.append(f"date({prefix}, '+0 days') = {prefix}")
                 else:
                     raise ValueError(f"Unsupported quick date filter: {column_filter.quick}")
                 clauses.append(f"date(substr({expression}, 1, 10)) BETWEEN date(?) AND date(?)")
@@ -1877,16 +1901,52 @@ class InvoiceDB(EvidenceStoreMixin):
             raise ValueError(f"Offset must be a non-negative integer. Got: {query.offset}")
         where_sql, params = self._build_review_where(query)
         sql = "SELECT i.*, cg.name AS claim_name " + self._review_join_sql() + where_sql
-        if query.invoice_ids:
+        order_sql, order_params = self._review_order(query)
+        sql += order_sql
+        params.extend(order_params)
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((query.limit, query.offset))
+        return [dict(row) for row in self._conn.execute(sql, params).fetchall()]
+
+    def _review_order(self, query):
+        sql = ""
+        params = []
+        if query.sort_key:
+            allowed = {"review_status", "status", "expense_date", "total_amount", "seller_name", "invoice_number", "claim_name"}
+            if query.sort_key not in allowed:
+                raise ValueError("Unsupported review sort key")
+            expression = self._review_value_expression(query.sort_key)
+            if query.sort_key == "total_amount":
+                expression = f"CAST(REPLACE(NULLIF(({expression}), ''), ',', '') AS REAL)"
+            elif query.sort_key == "review_status":
+                expression = ("CASE i.review_status WHEN 'approved' THEN 1 "
+                              "WHEN 'ignored' THEN 2 WHEN 'error' THEN 3 ELSE 0 END")
+            direction = "DESC" if query.sort_descending else "ASC"
+            sql += f" ORDER BY ({expression}) {direction}, i.id {direction}"
+        elif query.invoice_ids:
             sql += " ORDER BY CASE i.id " + " ".join(
                 f"WHEN ? THEN {index}" for index, _invoice_id in enumerate(query.invoice_ids)
             ) + f" ELSE {len(query.invoice_ids)} END, i.id DESC"
             params.extend(query.invoice_ids)
         else:
             sql += " ORDER BY i.expense_date DESC, i.id DESC"
-        sql += " LIMIT ? OFFSET ?"
-        params.extend((query.limit, query.offset))
-        return [dict(row) for row in self._conn.execute(sql, params).fetchall()]
+        return sql, params
+
+    def review_invoice_positions(self, query, invoice_ids):
+        """Locate selections in SQL without hydrating the full sorted scope."""
+        if not invoice_ids:
+            return []
+        where_sql, params = self._build_review_where(query)
+        order_sql, order_params = self._review_order(query)
+        ranked = ("SELECT i.id, ROW_NUMBER() OVER (" + order_sql.strip()
+                  + ") - 1 AS position " + self._review_join_sql() + where_sql)
+        # ORDER BY placeholders occur before WHERE placeholders in this query.
+        rows = self._conn.execute(
+            "SELECT position FROM (" + ranked + ") WHERE id IN ("
+            + ",".join("?" for _ in invoice_ids) + ")",
+            list(order_params) + list(params) + list(invoice_ids),
+        ).fetchall()
+        return [int(row["position"]) for row in rows]
 
     def count_review_invoices(self, query: ReviewQuery) -> int:
         """Count the same review predicate used by list_review_invoices."""
@@ -1956,8 +2016,10 @@ class InvoiceDB(EvidenceStoreMixin):
         """Reconcile current weak keys and queue candidates without changing invoices' status."""
         from .duplicate_review import soft_invoice_fingerprint
         groups = {}
-        rows = self._conn.execute("SELECT * FROM invoices WHERE is_deleted=0 ORDER BY id").fetchall()
         with self._atomic_savepoint():
+            # A derived key must describe the same row version we publish it for.
+            self._conn.execute("UPDATE invoices SET id=id WHERE 0")
+            rows = self._conn.execute("SELECT * FROM invoices WHERE is_deleted=0 ORDER BY id").fetchall()
             for row in rows:
                 invoice = dict(row)
                 fingerprint = soft_invoice_fingerprint(invoice)
@@ -2007,6 +2069,19 @@ class InvoiceDB(EvidenceStoreMixin):
             "ORDER BY c.id", (decision,),
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def duplicate_review_snapshot(self) -> dict[str, set[int]]:
+        """Read current decisions without reconciling fingerprints or writing rows."""
+        snapshot = {key: set() for key in ("pending", "distinct", "duplicate")}
+        rows = self._conn.execute(
+            "SELECT c.invoice_id, c.decision FROM duplicate_review_candidates c "
+            "JOIN invoices i ON i.id=c.invoice_id JOIN invoices r ON r.id=c.reference_id "
+            "WHERE i.is_deleted=0 AND r.is_deleted=0 "
+            "AND i.soft_fingerprint=c.fingerprint AND r.soft_fingerprint=c.fingerprint"
+        )
+        for row in rows:
+            snapshot[row["decision"]].add(int(row["invoice_id"]))
+        return snapshot
 
     def resolve_duplicate_candidate(self, candidate_id: int, decision: str) -> bool:
         if decision not in {"distinct", "duplicate"}:
@@ -2128,21 +2203,23 @@ class InvoiceDB(EvidenceStoreMixin):
 
     def reset_invoices(self):
         """Clear the invoices table (full baseline reset)."""
-        locked = self._conn.execute(
-            "SELECT 1 FROM invoices i WHERE i.reimbursed_at IS NOT NULL OR EXISTS ("
-            "SELECT 1 FROM claim_group_items cgi JOIN claim_groups c ON c.id=cgi.claim_id "
-            "WHERE cgi.invoice_id=i.id AND c.status IN ('exported','reimbursed')) LIMIT 1"
-        ).fetchone()
-        if locked:
-            self._set_last_error("invoice_exported_locked")
-            return False
         with self._atomic_savepoint():
-            all_ids = [int(row[0]) for row in self._conn.execute("SELECT id FROM invoices")]
-            self._purge_invoice_dependents(all_ids)
-            self._conn.execute("DELETE FROM invoices")
-        _log.info("已清空已入库发票记录")
-        self._set_last_error("")
-        return True
+            self._conn.execute("UPDATE invoices SET id=id WHERE 0")
+            locked = self._conn.execute(
+                "SELECT 1 FROM invoices i WHERE i.reimbursed_at IS NOT NULL OR EXISTS ("
+                "SELECT 1 FROM claim_group_items cgi JOIN claim_groups c ON c.id=cgi.claim_id "
+                "WHERE cgi.invoice_id=i.id AND c.status IN ('exported','reimbursed')) LIMIT 1"
+            ).fetchone()
+            if locked:
+                self._set_last_error("invoice_exported_locked")
+                return False
+            with self._atomic_savepoint():
+                all_ids = [int(row[0]) for row in self._conn.execute("SELECT id FROM invoices")]
+                self._purge_invoice_dependents(all_ids)
+                self._conn.execute("DELETE FROM invoices")
+            _log.info("已清空已入库发票记录")
+            self._set_last_error("")
+            return True
 
     def get_failed_downloads(self, mailbox_key: str | None = None) -> list[dict]:
         """Return invoices where attachment_path is empty or NULL,
@@ -2394,20 +2471,37 @@ class InvoiceDB(EvidenceStoreMixin):
         self._set_last_error("")
         return True
 
-    def remove_invoice_from_claim(self, claim_id: int, invoice_id: int) -> bool:
-        """Remove a mapped invoice from a claim group."""
-        if not self.is_claim_editable(claim_id):
-            self._set_last_error(
-                "not_found" if self.get_claim_group(claim_id) is None else "claim_exported_locked"
-            )
-            return False
+    def get_claim_link_id(self, claim_id: int, invoice_id: int) -> int | None:
+        row = self._conn.execute(
+            "SELECT id FROM claim_group_items WHERE claim_id=? AND invoice_id=?", (claim_id, invoice_id)
+        ).fetchone()
+        return int(row[0]) if row else None
+
+    def add_invoice_to_claim_with_token(self, claim_id: int, invoice_id: int) -> int | None:
+        """Return the exact inserted relation while retaining the write lock."""
         with self._atomic_savepoint():
-            cursor = self._conn.execute(
-                "DELETE FROM claim_group_items WHERE claim_id = ? AND invoice_id = ?",
-                (claim_id, invoice_id)
-            )
-            rowcount = cursor.rowcount
-        return rowcount > 0
+            if not self.add_invoice_to_claim(claim_id, invoice_id):
+                return None
+            return self.get_claim_link_id(claim_id, invoice_id)
+
+    def remove_invoice_from_claim(self, claim_id: int, invoice_id: int, *, expected_link_id: int | None = None) -> bool:
+        """Remove a mapped invoice from a claim group."""
+        with self._atomic_savepoint():
+            self._conn.execute("UPDATE invoices SET id=id WHERE 0")
+            if not self.is_claim_editable(claim_id):
+                self._set_last_error(
+                    "not_found" if self.get_claim_group(claim_id) is None else "claim_exported_locked"
+                )
+                return False
+            with self._atomic_savepoint():
+                sql = "DELETE FROM claim_group_items WHERE claim_id = ? AND invoice_id = ?"
+                params = (claim_id, invoice_id)
+                if expected_link_id is not None:
+                    sql += " AND id = ?"
+                    params += (expected_link_id,)
+                cursor = self._conn.execute(sql, params)
+                rowcount = cursor.rowcount
+            return rowcount > 0
 
     def get_claim_group(self, claim_id: int) -> dict | None:
         """Fetch claim group details by ID."""
@@ -2473,7 +2567,7 @@ class InvoiceDB(EvidenceStoreMixin):
         rows = self._conn.execute(sql, (claim_id,)).fetchall()
         from .claim_reason import resolve_claim_reason
         claim = self.get_claim_group(claim_id)
-        invoices = [self._with_evidence(dict(r)) for r in rows]
+        invoices = self._with_evidence_many([dict(r) for r in rows])
         for invoice in invoices:
             invoice["reimbursement_reason"] = resolve_claim_reason(invoice, claim)
         return invoices
@@ -2487,6 +2581,7 @@ class InvoiceDB(EvidenceStoreMixin):
         invoice_ids: tuple[int, ...] | list[int] = (),
         expected_digest: str | None = None,
         expected_member_ids: tuple[int, ...] | list[int] | None = None,
+        expected_claim: dict | None = None,
     ) -> int:
         """Persist a successful export and freeze its claim membership atomically."""
         claim = self.get_claim_group(claim_id)
@@ -2515,6 +2610,11 @@ class InvoiceDB(EvidenceStoreMixin):
             ).rowcount
             if reserved != 1:
                 raise ValueError("报销组状态已变化，请刷新后重新导出")
+            if expected_claim is not None:
+                current_claim = self.get_claim_group(claim_id)
+                fields = ("name", "period_start", "period_end", "reason_category", "reason_detail", "applicant_name", "department")
+                if any(current_claim.get(key) != expected_claim.get(key) for key in fields):
+                    raise ValueError("导出期间报销组信息已变化，请重新导出")
             # The exported package must represent the claim exactly as it is
             # committed: verify the full member set and content digest under
             # the write lock. The package covers a status-filtered subset, but
@@ -2532,6 +2632,8 @@ class InvoiceDB(EvidenceStoreMixin):
                 current_digest = claim_members_digest(self.get_claim_invoices(claim_id))
                 if current_digest != expected_digest:
                     raise ValueError("导出期间报销组内容已变化，请刷新后重新导出")
+            if set(item_ids) & self.duplicate_review_snapshot()["duplicate"]:
+                raise ValueError("导出已阻断：报销组包含已确认重复的票据，请先核对重复复核结论。")
             if item_ids:
                 placeholders = ",".join("?" for _ in item_ids)
                 blocked = self._conn.execute(
@@ -2586,82 +2688,69 @@ class InvoiceDB(EvidenceStoreMixin):
         the package nor ``ignored``/``error`` would be left unstamped behind a
         locked reimbursed claim.
         """
-        claim = self.get_claim_group(claim_id)
-        if not claim:
-            self._set_last_error("not_found")
-            return False
-        if claim.get("status") != "exported":
-            self._set_last_error("claim_not_exported")
-            return False
-        if export_run_id is None:
-            row = self._conn.execute(
+        with self._atomic_savepoint():
+            self._conn.execute("UPDATE invoices SET id=id WHERE 0")
+            claim = self.get_claim_group(claim_id)
+            if not claim:
+                self._set_last_error("not_found")
+                return False
+            if claim.get("status") != "exported":
+                self._set_last_error("claim_not_exported")
+                return False
+            if export_run_id is None:
+                row = self._conn.execute(
+                    "SELECT id FROM export_runs WHERE claim_id=? ORDER BY id DESC LIMIT 1",
+                    (claim_id,),
+                ).fetchone()
+                export_run_id = int(row[0]) if row else None
+            if export_run_id is None:
+                self._set_last_error("export_run_missing")
+                return False
+            run = self._conn.execute(
+                "SELECT id FROM export_runs WHERE id=? AND claim_id=?",
+                (int(export_run_id), claim_id),
+            ).fetchone()
+            invoice_ids = self.get_export_run_items(int(export_run_id))
+            if not run or not invoice_ids:
+                self._set_last_error("export_run_items_missing")
+                return False
+            if set(invoice_ids) & self.duplicate_review_snapshot()["duplicate"]:
+                self._set_last_error("confirmed_duplicate")
+                return False
+            # Only the newest package may be marked reimbursed: marking an older
+            # package would lock the claim while the live package differs from it.
+            latest_run = self._conn.execute(
                 "SELECT id FROM export_runs WHERE claim_id=? ORDER BY id DESC LIMIT 1",
                 (claim_id,),
             ).fetchone()
-            export_run_id = int(row[0]) if row else None
-        if export_run_id is None:
-            self._set_last_error("export_run_missing")
-            return False
-        run = self._conn.execute(
-            "SELECT id FROM export_runs WHERE id=? AND claim_id=?",
-            (int(export_run_id), claim_id),
-        ).fetchone()
-        invoice_ids = self.get_export_run_items(int(export_run_id))
-        if not run or not invoice_ids:
-            self._set_last_error("export_run_items_missing")
-            return False
-        # Only the newest package may be marked reimbursed: marking an older
-        # package would lock the claim while the live package differs from it.
-        latest_run = self._conn.execute(
-            "SELECT id FROM export_runs WHERE claim_id=? ORDER BY id DESC LIMIT 1",
-            (claim_id,),
-        ).fetchone()
-        if not latest_run or int(export_run_id) != int(latest_run[0]):
-            self._set_last_error("stale_export_run")
-            return False
-        placeholders = ",".join("?" for _ in invoice_ids)
-        current_members = {
-            int(row[0]) for row in self._conn.execute(
-                f"SELECT invoice_id FROM claim_group_items WHERE claim_id=? "
-                f"AND invoice_id IN ({placeholders})",
+            if not latest_run or int(export_run_id) != int(latest_run[0]):
+                self._set_last_error("stale_export_run")
+                return False
+            placeholders = ",".join("?" for _ in invoice_ids)
+            current_members = {
+                int(row[0]) for row in self._conn.execute(
+                    f"SELECT invoice_id FROM claim_group_items WHERE claim_id=? "
+                    f"AND invoice_id IN ({placeholders})",
+                    (claim_id, *invoice_ids),
+                ).fetchall()
+            }
+            if current_members != set(invoice_ids):
+                self._set_last_error("export_run_items_mismatch")
+                return False
+            # Every claim member missing from this package must be intentionally
+            # excluded (ignored/error); otherwise reimbursement would leave it
+            # unstamped and permanently locked without any way to repair it.
+            unexported_member = self._conn.execute(
+                "SELECT i.id FROM claim_group_items cgi "
+                "JOIN invoices i ON i.id = cgi.invoice_id "
+                "WHERE cgi.claim_id = ? "
+                f"AND cgi.invoice_id NOT IN ({placeholders}) "
+                "AND COALESCE(i.review_status, 'to_review') NOT IN ('ignored', 'error') "
+                "LIMIT 1",
                 (claim_id, *invoice_ids),
-            ).fetchall()
-        }
-        if current_members != set(invoice_ids):
-            self._set_last_error("export_run_items_mismatch")
-            return False
-        # Every claim member missing from this package must be intentionally
-        # excluded (ignored/error); otherwise reimbursement would leave it
-        # unstamped and permanently locked without any way to repair it.
-        unexported_member = self._conn.execute(
-            "SELECT i.id FROM claim_group_items cgi "
-            "JOIN invoices i ON i.id = cgi.invoice_id "
-            "WHERE cgi.claim_id = ? "
-            f"AND cgi.invoice_id NOT IN ({placeholders}) "
-            "AND COALESCE(i.review_status, 'to_review') NOT IN ('ignored', 'error') "
-            "LIMIT 1",
-            (claim_id, *invoice_ids),
-        ).fetchone()
-        if unexported_member:
-            self._set_last_error("claim_members_not_exported")
-            return False
-        conflict = self._conn.execute(
-            f"SELECT 1 FROM invoices WHERE id IN ({placeholders}) "
-            "AND reimbursed_group_id IS NOT NULL AND reimbursed_group_id != ? LIMIT 1",
-            (*invoice_ids, claim_id),
-        ).fetchone()
-        if conflict:
-            self._set_last_error("invoice_reimbursed_elsewhere")
-            return False
-
-        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with self._atomic_savepoint():
-            reserved = self._conn.execute(
-                "UPDATE claim_groups SET id=id WHERE id=? AND status='exported'",
-                (claim_id,),
-            ).rowcount
-            if reserved != 1:
-                self._set_last_error("claim_state_changed")
+            ).fetchone()
+            if unexported_member:
+                self._set_last_error("claim_members_not_exported")
                 return False
             conflict = self._conn.execute(
                 f"SELECT 1 FROM invoices WHERE id IN ({placeholders}) "
@@ -2671,27 +2760,45 @@ class InvoiceDB(EvidenceStoreMixin):
             if conflict:
                 self._set_last_error("invoice_reimbursed_elsewhere")
                 return False
-            changed = self._conn.execute(
-                "UPDATE claim_groups SET status='reimbursed', reimbursed_at=? "
-                "WHERE id=? AND status='exported'",
-                (stamp, claim_id),
-            ).rowcount
-            if changed != 1:
-                self._set_last_error("claim_state_changed")
-                return False
-            self._conn.execute(
-                f"UPDATE invoices SET reimbursed_at=COALESCE(reimbursed_at, ?), "
-                f"reimbursed_group_id=? WHERE id IN ({placeholders})",
-                (stamp, claim_id, *invoice_ids),
-            )
-            self._conn.execute(
-                "INSERT INTO claim_status_events "
-                "(claim_id, from_status, to_status, occurred_at, export_run_id, note) "
-                "VALUES (?, 'exported', 'reimbursed', ?, ?, 'Marked reimbursed from exported package')",
-                (claim_id, stamp, int(export_run_id)),
-            )
-        self._set_last_error("")
-        return True
+
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with self._atomic_savepoint():
+                reserved = self._conn.execute(
+                    "UPDATE claim_groups SET id=id WHERE id=? AND status='exported'",
+                    (claim_id,),
+                ).rowcount
+                if reserved != 1:
+                    self._set_last_error("claim_state_changed")
+                    return False
+                conflict = self._conn.execute(
+                    f"SELECT 1 FROM invoices WHERE id IN ({placeholders}) "
+                    "AND reimbursed_group_id IS NOT NULL AND reimbursed_group_id != ? LIMIT 1",
+                    (*invoice_ids, claim_id),
+                ).fetchone()
+                if conflict:
+                    self._set_last_error("invoice_reimbursed_elsewhere")
+                    return False
+                changed = self._conn.execute(
+                    "UPDATE claim_groups SET status='reimbursed', reimbursed_at=? "
+                    "WHERE id=? AND status='exported'",
+                    (stamp, claim_id),
+                ).rowcount
+                if changed != 1:
+                    self._set_last_error("claim_state_changed")
+                    return False
+                self._conn.execute(
+                    f"UPDATE invoices SET reimbursed_at=COALESCE(reimbursed_at, ?), "
+                    f"reimbursed_group_id=? WHERE id IN ({placeholders})",
+                    (stamp, claim_id, *invoice_ids),
+                )
+                self._conn.execute(
+                    "INSERT INTO claim_status_events "
+                    "(claim_id, from_status, to_status, occurred_at, export_run_id, note) "
+                    "VALUES (?, 'exported', 'reimbursed', ?, ?, 'Marked reimbursed from exported package')",
+                    (claim_id, stamp, int(export_run_id)),
+                )
+            self._set_last_error("")
+            return True
 
     def get_claim_status_events(self, claim_id: int) -> list[dict]:
         rows = self._conn.execute(

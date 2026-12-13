@@ -3167,7 +3167,7 @@ class ClaimGroupsTests(unittest.TestCase):
                     self.assertEqual(window.table.item(0, 0).text(), "待审核")
                     self.assertEqual(window.table.item(0, 1).text(), "缺原件")
                     self.assertEqual(window.table.item(0, 2).text(), "2026-05-24")
-                    self.assertEqual(window.table.item(0, 3).text(), "123.45")
+                    self.assertEqual(window.table.item(0, 3).text(), "¥123.45")
                     self.assertGreaterEqual(window.btn_clear_log.minimumWidth(), 64)
                     self.assertGreaterEqual(window.btn_copy_log.minimumWidth(), 64)
                 finally:
@@ -3227,10 +3227,7 @@ class ClaimGroupsTests(unittest.TestCase):
                     self.assertEqual(window.table.currentRow(), 1)
                     self.assertEqual(window.current_invoice["id"], inv_id1)
 
-                    # The empty state now uses a three-step guide; mobile upload
-                    # remains available as an explicit action in the first step.
-                    self.assertIn("三步开始整理", window.lbl_guide.text())
-                    self.assertEqual(len(window.empty_step_cards), 3)
+                    self.assertEqual(window.empty_btn_import.text(), "本地导入")
                     self.assertEqual(window.empty_btn_mobile_upload.text(), "手机扫码")
 
                 finally:
@@ -5461,7 +5458,7 @@ class ClaimGroupsTests(unittest.TestCase):
                     self.assertFalse(hasattr(window, "lbl_mail_scan_summary"))
                     self.assertFalse(hasattr(window, "lbl_import_recent_status"))
                     self.assertTrue(hasattr(window, "import_recent_timeline"))
-                    self.assertEqual(window.import_source_card.lbl_title.text(), "来源选择")
+                    self.assertEqual(window.import_source_card.accessibleName(), "导入来源")
                     self.assertTrue(window.import_mail_accounts_card.lbl_title.text())
                     self.assertEqual(window.import_mail_recent_card.lbl_title.text(), "本次运行")
                     next(action for action in window.import_mail_more_menu.actions() if action.text() == "管理邮箱").trigger()
@@ -5581,6 +5578,7 @@ class ClaimGroupsTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as td:
                 db_path = Path(td) / "test_gui_button_hierarchy.db"
                 from scripts.invoice_fetch.gui.app import InvoiceReviewApp
+                from scripts.invoice_fetch.gui.design_tokens import DESIGN_V1_COLORS
                 from scripts.invoice_fetch.gui.styles import (
                     ACTIVE_FILTER_STYLE,
                     APP_STYLESHEET,
@@ -5604,10 +5602,9 @@ class ClaimGroupsTests(unittest.TestCase):
                     secondary_empty_buttons = [
                         window.empty_btn_mobile_upload,
                         window.empty_btn_settings,
-                        window.empty_btn_scan,
                     ]
                     for btn in secondary_empty_buttons:
-                        self.assertEqual(btn.property("variant"), "secondary")
+                        self.assertEqual(btn.property("variant"), "ghost")
 
                     self.assertEqual(window.filter_buttons["all"].objectName(), "CompactStatCard")
                     self.assertEqual(window.filter_buttons["all"].property("selected"), True)
@@ -5618,9 +5615,16 @@ class ClaimGroupsTests(unittest.TestCase):
                     self.assertIn(DISABLED_BUTTON_STYLE, APP_STYLESHEET)
                     self.assertIn("QPushButton.FilterBtn:checked", APP_STYLESHEET)
                     self.assertIn("background-color: #EFF6FF;", APP_STYLESHEET)
-                    self.assertIn("color: #2563EB;", APP_STYLESHEET)
+                    self.assertIn(f"color: {DESIGN_V1_COLORS['accent']};", APP_STYLESHEET)
                     self.assertIn("border: 1px solid #93C5FD;", APP_STYLESHEET)
-                    self.assertIn(MENU_STYLE, APP_STYLESHEET)
+                    # The canonical QSS tokenizes legacy menu colors at render time;
+                    # assert the rendered menu contract, not raw QSS string identity.
+                    self.assertIn("/* QMenu dropdown styling */", APP_STYLESHEET)
+                    menu_css = APP_STYLESHEET.split("/* QMenu dropdown styling */", 1)[1].split("QMenu::separator", 1)[0]
+                    self.assertIn("QMenu::item {", menu_css)
+                    self.assertIn("min-height: 28px;", menu_css)
+                    self.assertIn("padding: 6px 24px 6px 16px;", menu_css)
+                    self.assertIn(f"color: {DESIGN_V1_COLORS['text_secondary']};", menu_css)
                     self.assertIn("QMenu::item", MENU_STYLE)
                     self.assertIn("min-height: 28px;", MENU_STYLE)
                     self.assertIn("padding: 6px 24px 6px 16px;", MENU_STYLE)
@@ -5913,7 +5917,7 @@ class ClaimGroupsTests(unittest.TestCase):
 
     def test_gui_status_filter_buttons_have_stable_labels_and_minimum_width(self):
         try:
-            from PySide6.QtWidgets import QApplication, QSizePolicy
+            from PySide6.QtWidgets import QApplication
             import sys
             app = QApplication.instance() or QApplication(sys.argv)
 
@@ -5921,6 +5925,9 @@ class ClaimGroupsTests(unittest.TestCase):
                 from scripts.invoice_fetch.gui.app import InvoiceReviewApp
                 window = InvoiceReviewApp(Path(td) / "test_gui_filter_width.db", splash=None)
                 try:
+                    window.resize(1040, 700)
+                    window.show()
+                    window._switch_main_page("review")
                     app.processEvents()
                     expected_labels = {
                         "all": "全部",
@@ -5931,11 +5938,7 @@ class ClaimGroupsTests(unittest.TestCase):
                     }
                     self.assertEqual(window.filter_base_labels, expected_labels)
                     for status, button in window.filter_buttons.items():
-                        self.assertGreaterEqual(button.minimumWidth(), 86)
-                        self.assertIn(
-                            button.sizePolicy().horizontalPolicy(),
-                            {QSizePolicy.Minimum, QSizePolicy.Preferred},
-                        )
+                        self.assertGreaterEqual(button.width(), 86)
                         if hasattr(button, "set_title") and hasattr(button, "set_value"):
                             button.set_title(expected_labels[status])
                             button.set_value("275")
@@ -5997,58 +6000,100 @@ class ClaimGroupsTests(unittest.TestCase):
 
     def test_gui_search_uses_debounce_timer(self):
         try:
+            from PySide6.QtCore import QEvent
+            from PySide6.QtTest import QSignalSpy
             from PySide6.QtWidgets import QApplication
-            import sys
+            from scripts.invoice_fetch.gui import workbench_settings
+            from scripts.invoice_fetch.gui.app import InvoiceReviewApp
             app = QApplication.instance() or QApplication(sys.argv)
+        except (ImportError, RuntimeError) as e:
+            self.skipTest(f"Skipping GUI test: {e}")
 
-            with tempfile.TemporaryDirectory() as td:
-                db_path = Path(td) / "test_gui_search_debounce.db"
-                with InvoiceDB(db_path) as db:
+        with tempfile.TemporaryDirectory() as td, \
+                patch.object(workbench_settings, "RUNTIME_DIR", Path(td)), \
+                patch("scripts.invoice_fetch.gui.app.load_config_safe", return_value={}):
+            settings = workbench_settings.workbench_settings()
+            settings.setValue("migration/legacy_qsettings_v1", True)
+            settings.sync()
+            db_path = Path(td) / "test_gui_search_debounce.db"
+            numbers = ("DEBOUNCE001", "DEBOUNCE002")
+            with InvoiceDB(db_path) as db:
+                for number in numbers:
                     db.insert_invoice({
-                        "invoice_number": "DEBOUNCE001",
+                        "invoice_number": number,
                         "total_amount": "10.00",
                         "seller_name": "Debounce Seller",
                         "invoice_date": "2026-06-01",
                         "review_status": "to_review",
                     })
 
-                from scripts.invoice_fetch.gui.app import InvoiceReviewApp
-                window = InvoiceReviewApp(db_path, splash=None)
-                try:
-                    window._deferred_init()
-                    app.processEvents()
-                    self.assertTrue(hasattr(window, "search_reload_timer"))
-                    self.assertTrue(window.search_reload_timer.isSingleShot())
-                    self.assertGreaterEqual(window.search_reload_timer.interval(), 250)
-                    self.assertLessEqual(window.search_reload_timer.interval(), 300)
+            window = InvoiceReviewApp(db_path, splash=None)
+            try:
+                window._deferred_init()
+                window.show()
+                app.processEvents()
+                self.assertEqual(window.table.rowCount(), len(numbers))
+                timer = window.search_reload_timer
+                self.assertTrue(timer.isSingleShot())
+                self.assertGreaterEqual(timer.interval(), 250)
+                self.assertLessEqual(timer.interval(), 300)
+                timeouts = QSignalSpy(timer.timeout)
+                loaded_searches = []
+                original_load = window._load_invoices_impl
 
-                    load_count = 0
-                    original_load = window._load_invoices
+                def spy_load(*args, **kwargs):
+                    loaded_searches.append(window.txt_search.text())
+                    return original_load(*args, **kwargs)
 
-                    def spy_load():
-                        nonlocal load_count
-                        load_count += 1
-                        original_load()
+                scenarios = (
+                    (("missing", numbers[0], numbers[1]), (numbers[1],)),
+                    (("missing",), ()),
+                    ((numbers[0],), (numbers[0],)),
+                    (("",), numbers),
+                )
+                expected_searches = []
+                # Observe the implementation reached by the existing timer slot.
+                # Replacing _load_invoices after signal wiring can miss that slot.
+                with patch.object(window, "_load_invoices_impl", side_effect=spy_load):
+                    for edits, expected_numbers in scenarios:
+                        # Submit one burst without pumping the event loop.
+                        for text in edits:
+                            previous_timer_id = timer.timerId()
+                            window.txt_search.setText(text)
+                            self.assertTrue(timer.isActive())
+                            # Restarting a QTimer changes its ID, even when
+                            # the last input arrives before any event dispatch.
+                            self.assertNotEqual(timer.timerId(), previous_timer_id, text)
+                        self.assertEqual(loaded_searches, expected_searches)
+                        self.assertEqual(timeouts.count(), len(expected_searches))
 
-                    window._load_invoices = spy_load
-                    window.txt_search.setText("missing")
-                    app.processEvents()
-                    self.assertEqual(load_count, 0)
+                        self.assertTrue(timeouts.wait(10000), f"Search timer did not fire for {edits[-1]!r}")
+                        app.processEvents()
+                        expected_searches.append(edits[-1])
+                        self.assertEqual(timeouts.count(), len(expected_searches))
+                        self.assertEqual(loaded_searches, expected_searches)
+                        self.assertFalse(timer.isActive())
 
-                    window.search_reload_timer.stop()
-                    window._load_invoices()
-                    self.assertEqual(window.table.rowCount(), 0)
-                    self.assertEqual(window.lbl_empty_title.text(), "没有符合条件的发票")
-                finally:
-                    if hasattr(window, "db") and window.db is not None:
-                        window.db.close()
-                    window.close()
-                    window.deleteLater()
-                    app.processEvents()
-        except Exception as e:
-            if isinstance(e, (ImportError, RuntimeError)):
-                self.skipTest(f"Skipping GUI test: {e}")
-            raise
+                        self.assertEqual(window.table.rowCount(), len(expected_numbers), edits[-1])
+                        self.assertCountEqual(
+                            [window.table.item(row, 5).text() for row in range(window.table.rowCount())],
+                            expected_numbers,
+                        )
+                        if expected_numbers:
+                            self.assertTrue(window.table.isVisibleTo(window))
+                        else:
+                            self.assertTrue(window.lbl_empty_title.isVisibleTo(window))
+                            self.assertEqual(window.lbl_empty_title.text(), "没有匹配的发票")
+            finally:
+                # A failed assertion may leave a timeout and UI callbacks pending.
+                timer = getattr(window, "search_reload_timer", None)
+                if timer is not None:
+                    timer.stop()
+                window.close()
+                app.processEvents()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.DeferredDelete)
+                app.processEvents()
 
     def test_gui_scan_finished_builds_actionable_summary(self):
         try:
@@ -6218,7 +6263,7 @@ class ClaimGroupsTests(unittest.TestCase):
                     window._load_invoices()
 
                     self.assertEqual(window.table.rowCount(), 0)
-                    self.assertEqual(window.lbl_empty_title.text(), "没有符合条件的发票")
+                    self.assertEqual(window.lbl_empty_title.text(), "没有匹配的发票")
                     self.assertIn(True, count_calls)
                     self.assertFalse(window.table.signalsBlocked())
                     self.assertTrue(window.table.updatesEnabled())

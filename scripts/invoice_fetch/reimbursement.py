@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 
 from .tax_id_validation import check_tax_id
 
@@ -82,10 +82,15 @@ def compact_buyer_warning(value: str) -> str:
     )
 
 
+def financial_rows(rows: list[dict]) -> list[dict]:
+    """Exclude material records from monetary summaries, including legacy roles."""
+    from .evidence import is_evidence_record
+    return [row for row in rows if not is_evidence_record(row)]
+
+
 def amount_total(rows: list[dict]) -> tuple[int, Decimal, bool]:
     """Return count, total amount, and whether any row has missing/invalid amount."""
-    from .evidence import is_evidence_record
-    rows = [row for row in rows if not is_evidence_record(row)]
+    rows = financial_rows(rows)
     total = Decimal("0")
     has_missing = False
     for row in rows:
@@ -108,9 +113,10 @@ def amount_total(rows: list[dict]) -> tuple[int, Decimal, bool]:
 
 
 def format_amount_total(rows: list[dict]) -> str:
-    count, total, has_missing = amount_total(rows)
+    rows = financial_rows(rows)
+    count, _, has_missing = amount_total(rows)
     suffix = "｜部分金额缺失" if has_missing else ""
-    return f"{count} 张｜合计 ¥{total:.2f}{suffix}"
+    return f"{count} 张｜合计 {currency_total(rows)}{suffix}"
 
 
 def _is_railway_or_travel_ticket(invoice: dict) -> bool:
@@ -149,3 +155,42 @@ def get_date_warning(invoice: dict) -> str:
     if expense_date and date_source in ("invoice_date", "legacy", "unknown", ""):
         return "未识别到费用发生日期，已使用开票日期。"
     return ""
+
+
+def currency_amounts(rows: list[dict]) -> dict[str, Decimal]:
+    """Sum finite values by currency; callers decide which records belong in scope."""
+    totals = {}
+    with localcontext() as context:
+        context.prec = 256
+        for row in rows:
+            try:
+                value = Decimal(str(row.get("total_amount") or "").strip().replace(",", ""))
+            except (InvalidOperation, ValueError):
+                continue
+            if not value.is_finite():
+                continue
+            currency = str(row.get("currency") or "CNY").strip().upper() or "CNY"
+            currency = "CNY" if currency in {"RMB", "人民币"} else currency
+            totals[currency] = totals.get(currency, Decimal("0")) + value
+    return totals
+
+
+def format_currency_amount(amount, currency: str | None = "CNY") -> str:
+    """Display an invoice amount in its own currency, including missing values."""
+    code = str(currency or "CNY").strip().upper() or "CNY"
+    code = "CNY" if code in {"RMB", "人民币"} else code
+    prefix = "¥" if code == "CNY" else code + " "
+    text = str(amount if amount is not None else "").strip()
+    if not text:
+        return prefix + "—"
+    try:
+        return prefix + format(Decimal(text.replace(",", "")), ".2f")
+    except (InvalidOperation, ValueError):
+        return prefix + text
+
+
+def currency_total(rows: list[dict]) -> str:
+    """Format totals by currency without implying an exchange rate."""
+    totals = currency_amounts(rows)
+    return " / ".join(format_currency_amount(value, key)
+                      for key, value in sorted(totals.items())) or "¥0.00"

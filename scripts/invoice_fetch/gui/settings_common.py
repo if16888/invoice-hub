@@ -6,6 +6,7 @@ from functools import wraps
 from types import MethodType
 
 from .design_tokens import DESIGN_V1_METRICS
+from .icon_provider import IconProvider
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -49,6 +51,23 @@ from .ui_components import (
     make_badge,
     make_button,
 )
+
+
+def ai_key_source_text(source: str) -> str:
+    """Translate the credential resolver's values without parsing UI copy."""
+    return {
+        "profile": "已保存（当前配置专属）",
+        "provider": "已保存（此服务通用）",
+        "env": "使用环境变量",
+    }.get(source, "未配置")
+
+
+def ai_status(enabled: bool, key_source: str, paused: bool) -> tuple[str, str]:
+    if not enabled:
+        return "未启用", "muted"
+    if key_source not in {"profile", "provider", "env"}:
+        return "待补 Key", "warning"
+    return ("已暂停", "warning") if paused else ("已启用", "success")
 
 
 class CommonSettingsPage(QWidget):
@@ -131,12 +150,12 @@ class CommonSettingsPage(QWidget):
 
 # ── Settings page baseline (merged from settings_baseline) ──
 _SETTINGS_MAX_WIDTH = 1120
-_SETTINGS_NAV_WIDTH = 168
+_SETTINGS_NAV_WIDTH = 184
 _PAGE_MARGIN = DESIGN_V1_METRICS["page_margin"]
 _HEADER_CONTENT_GAP = 20
-_MAILBOX_LIST_WIDTH = 280
+_MAILBOX_LIST_WIDTH = 286
 _MAILBOX_ROW_HEIGHT = 68
-_MAILBOX_DETAIL_MIN_WIDTH = 560
+_MAILBOX_DETAIL_MIN_WIDTH = 488
 _MAILBOX_DETAIL_MAX_WIDTH = 760
 _PROFILE_LIST_WIDTH = 240
 _FIELD_LABEL_WIDTH = 104
@@ -242,13 +261,14 @@ def _install_settings_styles(settings_tabs: QWidget) -> None:
             padding: 4px;
         }}
         QListWidget#MailboxAccountList::item {{
+            color: transparent;
             min-height: {_MAILBOX_ROW_HEIGHT}px;
             border-radius: 6px;
             padding: 0;
         }}
         QListWidget#MailboxAccountList::item:selected {{
+            color: transparent;
             background: {_BG_SELECTED};
-            color: {_ACCENT};
         }}
         QFrame#MailboxAccountRow {{
             background: transparent;
@@ -676,6 +696,8 @@ def _rebuild_mailbox_rows(window) -> None:
             continue
 
         old_widget = account_list.itemWidget(item)
+        if old_widget is not None:
+            old_widget.hide()
         row = QFrame(account_list)
         row.setObjectName("MailboxAccountRow")
         row.setMinimumHeight(_MAILBOX_ROW_HEIGHT)
@@ -708,8 +730,7 @@ def _rebuild_mailbox_rows(window) -> None:
         outer.addWidget(address_label)
         item.setSizeHint(QSize(0, _MAILBOX_ROW_HEIGHT))
         account_list.setItemWidget(item, row)
-        if old_widget is not None and old_widget is not row:
-            old_widget.deleteLater()
+
 
 
 def _sync_mailbox_empty_state(window) -> None:
@@ -966,7 +987,7 @@ class StructuredSettingsSurface(QFrame):
         self.footer = QFrame(self)
         self.footer.setObjectName("SettingsActionFooter")
         self.footer.setMinimumHeight(52)
-        self.footer_layout = QHBoxLayout(self.footer)
+        self.footer_layout = QGridLayout(self.footer)
         self.footer_layout.setContentsMargins(0, 4, 0, 0)
         self.footer_layout.setSpacing(8)
         self.footer.hide()
@@ -1022,10 +1043,11 @@ class StructuredSettingsSurface(QFrame):
             item = self.footer_layout.takeAt(0)
             if item.widget() is not None:
                 item.widget().setParent(None)
-        for action in actions:
+        columns = 2 if len(actions) > 3 else max(1, len(actions))
+        for index, action in enumerate(actions):
             action.setParent(self.footer)
-            self.footer_layout.addWidget(action)
-        self.footer_layout.addStretch(1)
+            self.footer_layout.addWidget(action, index // columns, index % columns, Qt.AlignLeft)
+        self.footer_layout.setColumnStretch(columns, 1)
         self.footer.setVisible(bool(actions))
         self.footer_divider.setVisible(bool(actions))
 
@@ -1219,33 +1241,29 @@ def _migrate_ai_page(window) -> None:
     window.btn_settings_ai_empty_validate = empty_validate
 
 
-def _normalize_ai(window) -> None:
+def render_ai_state(window) -> None:
     if not hasattr(window, "lbl_settings_ai_status_badge"):
         return
     for attr in ("lbl_settings_ai_provider", "lbl_settings_ai_model", "lbl_settings_ai_enabled",
                  "lbl_settings_ai_key_status", "lbl_settings_ai_session_state"):
         label = getattr(window, attr)
         label.setToolTip(label.text())
-    raw_key_text = window.lbl_settings_ai_key_status.text().strip()
-    configured = any(token in raw_key_text for token in ("凭据管理器", "环境变量"))
-    if "API Key 状态：" not in raw_key_text:
-        source = raw_key_text if configured else "未配置"
-        window.lbl_settings_ai_key_status.setText(f"API Key 状态：{source}")
+    state = getattr(window, "_settings_ai_state", {})
+    key_source = state.get("key_source", "missing")
+    configured = key_source in {"profile", "provider", "env"}
+    window.lbl_settings_ai_key_status.setText(ai_key_source_text(key_source))
     window.lbl_settings_ai_key_status.setToolTip(
         "API Key 来源：环境变量 / Windows 凭据管理器；配置文件不保存密钥。"
     )
-    enabled = window.lbl_settings_ai_enabled.text().strip() in {"已启用", "开启"}
-    if enabled and not configured:
-        window.lbl_settings_ai_enabled.setText("未启用")
-        window.lbl_settings_ai_enabled.setToolTip("未配置 API Key，AI 无法启用。")
-        enabled = False
-    paused = "暂停" in window.lbl_settings_ai_session_state.text()
-    if not enabled:
-        status, tone = "未启用", "muted"
-    elif paused:
-        status, tone = "已暂停", "warning"
-    else:
-        status, tone = "已启用", "success"
+    enabled = bool(state.get("enabled"))
+    paused = bool(state.get("paused"))
+    status, tone = ai_status(enabled, key_source, paused)
+    window.lbl_settings_ai_enabled.setText(status)
+    window.lbl_settings_ai_enabled.setToolTip(
+        "配置已启用；补充 API Key 后即可使用。" if enabled and not configured
+        else "配置已启用；远端连接将在首次使用时确认。" if enabled
+        else "当前配置未启用。"
+    )
     badge = window.lbl_settings_ai_status_badge
     badge.setText(status)
     badge.setProperty("tone", tone)
@@ -1261,6 +1279,10 @@ def _normalize_ai(window) -> None:
     window.settings_ai_profile_list.setVisible(count > 1)
     window.settings_ai_detail_panel.setVisible(count > 0)
     window.settings_ai_empty_state.setVisible(count == 0)
+
+
+def _normalize_ai(window) -> None:
+    render_ai_state(window)
 
 
 def _install_refresh_contract(window, page: QWidget) -> None:
@@ -1666,7 +1688,8 @@ def _polish_mailbox_actions(window) -> None:
         add.setToolTip("添加新的邮箱扫描账号")
         add.setMinimumWidth(132)
         add.setMaximumWidth(180)
-        add.setFixedHeight(34)
+        add.setFixedHeight(DESIGN_V1_METRICS['control_height'])
+        add.setObjectName('SettingsAddMailbox')
         add.setProperty("variant", "primary")
         _repolish(add)
 
@@ -1750,6 +1773,28 @@ def apply_settings_action_clarity(page: QWidget | None) -> None:
     page.setProperty("settingsActionClarityApplied", True)
     _remove_legacy_company_header_action(window)
     _insert_company_settings_page(window)
+    from .selection_surfaces import NAV_GROUP_ROLE
+
+    nav = window.settings_tabs.nav_list
+    icons = {
+        "邮箱账户": "mail",
+        "开票信息": "company",
+        "AI 配置": "spark",
+        "运行状态": "clock",
+        "安全与隐私": "shield",
+        "数据与备份": "local_file",
+        "关于": "info",
+    }
+    for row in range(nav.count()):
+        item = nav.item(row)
+        glyph = icons.get(item.text())
+        if glyph is not None:
+            item.setIcon(IconProvider.icon(glyph))
+        item.setData(NAV_GROUP_ROLE, "常用" if row == 0 else "高级" if row == 2 else None)
+        item.setData(Qt.AccessibleDescriptionRole, "常用设置" if row < 2 else "高级设置")
+    for child in window.settings_tabs.stack.findChildren(QWidget, options=Qt.FindDirectChildrenOnly):
+        if child.layout() is not None:
+            child.layout().setContentsMargins(16, 12, 16, 16)
     _polish_mailbox_actions(window)
     _install_settings_refresh(window, page)
     _remove_status_bar_version(window)

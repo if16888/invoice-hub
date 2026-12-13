@@ -10,7 +10,7 @@ import sys
 import logging
 import time
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from datetime import date, datetime
@@ -21,10 +21,10 @@ from PySide6.QtWidgets import (
     QTextEdit, QPlainTextEdit, QPushButton, QLabel, QMessageBox, QCheckBox,
     QScrollArea, QAbstractItemView, QHeaderView, QFileDialog,
     QStackedWidget, QProgressBar, QFrame, QTabWidget, QMenu, QWidgetAction, QSizePolicy,
-    QButtonGroup, QGridLayout, QStyle, QLayout, QBoxLayout, QToolButton,
+    QButtonGroup, QStyle, QLayout, QBoxLayout, QToolButton,
     QStyledItemDelegate, QStyleOptionViewItem, QListWidget, QListWidgetItem,
     QComboBox, QSpinBox, QFormLayout, QGroupBox, QInputDialog, QDialog,
-    QDialogButtonBox, QGraphicsOpacityEffect, QStatusBar,
+    QDialogButtonBox, QGraphicsOpacityEffect, QStatusBar, QAbstractButton, QTabBar,
 )
 from PySide6.QtCore import (
     QEasingCurve, QItemSelectionModel, QPoint, QPropertyAnimation, QTimer, QUrl, QEvent, Qt,
@@ -43,7 +43,7 @@ from .. import APP_VERSION
 from ..config import PROJECT_ROOT, RUNTIME_DIR, load_config_safe, save_config
 from ..export_paths import resolve_export_directory
 from ..diagnostics import collect_app_info, export_diagnostics_zip
-from ..reimbursement import amount_total, buyer_warning, format_amount_total, get_date_warning
+from ..reimbursement import amount_total, currency_total, currency_amounts, financial_rows, buyer_warning, format_amount_total, get_date_warning, format_currency_amount
 from ..review_status import TO_REVIEW, APPROVED, IGNORED, ERROR
 from ..redownload import (
     REDOWNLOAD_MODE_BATCH,
@@ -93,12 +93,12 @@ from .helpers import _mask_url, _read_manifest_summary, resolve_stored_path
 from .invoice_detail_panel import InvoiceDetailCallbacks, InvoiceDetailPanel
 from .log_diagnostics_mixin import LogDiagnosticsMixin, LOG_DRAWER_EXPANDED_HEIGHT
 from .mobile_upload_session import MobileUploadSessionController, MobileUploadSessionPanel
-from .design_tokens import DESIGN_V1_COLORS
+from .design_tokens import DESIGN_V1_COLORS, DESIGN_V1_METRICS
 from .api_key_dialog import ApiKeyDialog
 from .dialog_form import style_dialog_form, complete_mailbox_address, MAILBOX_DOMAINS
 from .icon_provider import IconProvider
 from .page_layouts import DashboardPageLayout, SettingsPageLayout, TaskFlowPageLayout, WorkspacePageLayout
-from .settings_common import CommonSettingsPage, apply_settings_responsive_metrics
+from .settings_common import CommonSettingsPage, ai_key_source_text, ai_status, render_ai_state, apply_settings_responsive_metrics
 from .company_tax_profile import (
     CompanyTaxProfileDialog,
     refresh_company_tax_profile_status,
@@ -106,6 +106,7 @@ from .company_tax_profile import (
 )
 from .mailbox_feedback import connection_feedback, forget_connection_result, test_mailbox_connection
 from .ui.components import SegmentControl, PageHeader
+from .ui.components.elided_checkbox import ElidedCheckBox
 from .preview_mixin import PreviewMixin, check_has_qt_pdf, get_qt_pdf_classes
 from .performance_probe import (
     GuiStallDetector,
@@ -114,6 +115,7 @@ from .performance_probe import (
     performance_stage,
 )
 from .workers import (
+    MaterialPreflightWorker,
     ClaimExportWorker,
     EmailScanWorker,
     ExportMigrationWorker,
@@ -209,6 +211,10 @@ _CLAIM_REIMBURSEMENT_FAILURE_MESSAGES = {
         "请重新导出，并在导出时包含这些发票（选择“导出已通过 + 待审核发票”）；"
         "确认新报销包完整后再标记已报销。"
     ),
+    "confirmed_duplicate": (
+        "本次导出包含已确认重复的票据，不能核销。请先核对原件与重复复核结论；"
+        "若确认为重复，请不要使用该报销包申请报销。"
+    ),
     "stale_export_run": (
         "当前核销引用的导出包不是最新一次导出，无法安全核销。"
         "请按最新导出的报销包重新导出后再标记已报销。"
@@ -258,6 +264,8 @@ class ImportActivity:
     new_invoice_ids: tuple[int, ...] = ()
     review_invoice_ids: tuple[int, ...] = ()
     duplicate_outcomes: tuple[dict, ...] = ()
+    # Raw source paths are desktop-session-only and belong to the latest batch.
+    local_failure_details: tuple[dict, ...] = field(default=(), repr=False)
 
 def _v1_badge(kind: str, icon: str = "") -> dict[str, str]:
     c = DESIGN_V1_COLORS
@@ -303,9 +311,12 @@ class QueueBadgeDelegate(QStyledItemDelegate):
             style.drawControl(QStyle.CE_ItemViewItem, text_option, painter, option.widget)
             return
 
-        fill = QColor(badge["fill"])
-        stroke = QColor(badge["stroke"])
-        text_color = QColor(badge["text"])
+        from .dark_mode import DARK_COLOR_MAP, prefers_dark
+
+        colors = DARK_COLOR_MAP if prefers_dark() else {}
+        fill = QColor(colors.get(badge["fill"].upper(), badge["fill"]))
+        stroke = QColor(colors.get(badge["stroke"].upper(), badge["stroke"]))
+        text_color = QColor(colors.get(badge["text"].upper(), badge["text"]))
         badge_rect = option.rect.adjusted(7, 4, -7, -4)
         if badge_rect.width() <= 8 or badge_rect.height() <= 4:
             return
@@ -455,7 +466,8 @@ class SingleTaskMailboxDialog(QDialog):
         btn_save.clicked.connect(self._accept_form)
         footer.addWidget(btn_cancel)
         footer.addWidget(btn_save)
-        layout.addLayout(footer)
+        from .dialog_shell import add_dialog_footer
+        add_dialog_footer(self, layout, footer)
 
         self.combo_provider.currentIndexChanged.connect(
             self._on_mailbox_provider_changed)
@@ -574,13 +586,13 @@ class SingleTaskMailboxDialog(QDialog):
         return dict(self._result_account or {}), str(self._result_auth_code or "")
 
 
-class DuplicateOutcomesDialog(QDialog):
-    """Scrollable, screen-bounded dialog for duplicate import explanations."""
+class _ImportOutcomeDetailsDialog(QDialog):
+    """Scrollable, screen-bounded, plain-text import result detail."""
 
-    def __init__(self, parent=None, detail_text: str = "", duplicate_count: int = 0):
+    def __init__(self, parent, detail_text, *, title, summary_text, object_name, details_name):
         super().__init__(parent)
-        self.setWindowTitle("重复项详情")
-        self.setObjectName("DuplicateOutcomesDialog")
+        self.setWindowTitle(title)
+        self.setObjectName(object_name)
         self.setModal(True)
         self.setSizeGripEnabled(True)
 
@@ -588,16 +600,13 @@ class DuplicateOutcomesDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 14)
         layout.setSpacing(10)
 
-        summary = QLabel(
-            f"本次发现 {max(0, int(duplicate_count or 0))} 个重复文件。可滚动查看完整判定依据。",
-            self,
-        )
+        summary = QLabel(summary_text, self)
         summary.setWordWrap(True)
         summary.setProperty("class", "SectionHint")
         layout.addWidget(summary)
 
         self.details = QPlainTextEdit(self)
-        self.details.setObjectName("DuplicateOutcomesDetails")
+        self.details.setObjectName(details_name)
         self.details.setReadOnly(True)
         self.details.setPlainText(str(detail_text or ""))
         self.details.setLineWrapMode(QPlainTextEdit.WidgetWidth)
@@ -612,7 +621,8 @@ class DuplicateOutcomesDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Close, parent=self)
         buttons.button(QDialogButtonBox.Close).setText("关闭")
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        from .dialog_shell import apply_dialog_shell
+        apply_dialog_shell(self, layout, self.windowTitle(), buttons=buttons)
 
         screen = self.screen() or QApplication.primaryScreen()
         if screen is None:
@@ -622,6 +632,21 @@ class DuplicateOutcomesDialog(QDialog):
             width = min(760, max(320, int(available.width() * 0.70)), max(320, available.width() - 32))
             height = min(560, max(240, int(available.height() * 0.74)), max(240, available.height() - 32))
             self.resize(width, height)
+
+
+class DuplicateOutcomesDialog(_ImportOutcomeDetailsDialog):
+    def __init__(self, parent=None, detail_text: str = "", duplicate_count: int = 0):
+        super().__init__(parent, detail_text, title="重复项详情",
+                         summary_text=f"本次发现 {max(0, int(duplicate_count or 0))} 个重复文件。可滚动查看完整判定依据。",
+                         object_name="DuplicateOutcomesDialog", details_name="DuplicateOutcomesDetails")
+
+
+class LocalImportFailuresDialog(_ImportOutcomeDetailsDialog):
+    def __init__(self, parent=None, detail_text: str = "", failed_count: int = 0):
+        super().__init__(parent, detail_text, title="本地导入失败明细",
+                         summary_text=f"本次有 {failed_count} 个文件导入失败。请按原因处理；已入库的待补录材料不在此列。"
+                                      "文件夹导入显示相对路径，拖放文件显示本地路径。",
+                         object_name="LocalImportFailuresDialog", details_name="LocalImportFailureDetails")
 
 
 class SingleTaskAiProfileDialog(QDialog):
@@ -637,17 +662,6 @@ class SingleTaskAiProfileDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
-        self.setProperty("inputDialog", True)
-        layout.setContentsMargins(20, 18, 20, 16)
-        title = QLabel("AI 配置")
-        title.setProperty("class", "DialogTitle")
-        layout.addWidget(title)
-
-        hint = QLabel("选择服务并填写模型，保存后用于发票提取与分类。")
-        hint.setWordWrap(True)
-        hint.setProperty("class", "DialogHint")
-        layout.addWidget(hint)
-
         form = QFormLayout()
         form.setSpacing(10)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
@@ -659,6 +673,7 @@ class SingleTaskAiProfileDialog(QDialog):
         form.addRow("模型", self.txt_model)
         form.addRow("", self.chk_enabled)
         layout.addLayout(form)
+        style_dialog_form(self, layout, form, 'AI 配置', '选择服务并填写模型，保存后用于发票提取与分类。')
 
         footer = QHBoxLayout()
         footer.addStretch(1)
@@ -668,7 +683,8 @@ class SingleTaskAiProfileDialog(QDialog):
         btn_save.clicked.connect(self._accept_form)
         footer.addWidget(btn_cancel)
         footer.addWidget(btn_save)
-        layout.addLayout(footer)
+        from .dialog_shell import add_dialog_footer
+        add_dialog_footer(self, layout, footer)
 
         provider = str(self._source_profile.get("provider") or "deepseek").strip()
         model = str(self._source_profile.get("model") or "").strip()
@@ -819,11 +835,15 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.setStyleSheet(APP_STYLESHEET)
         from .dark_mode import apply_app_theme as _apply_app_theme
         _apply_app_theme(QApplication.instance())
-
-
-        if self.splash:
-            self.splash.show_message("正在初始化界面布局...", 70)
-        self._init_ui()
+        from .dialog_shell import install_dialog_presentation
+        try:
+            if self.splash:
+                self.splash.show_message("正在初始化界面布局...", 70)
+            self._init_ui()
+        finally:
+            # Avoid filtering every widget-construction event. Install before
+            # reveal/deferred work, or before propagating a construction error.
+            install_dialog_presentation(QApplication.instance())
         self._local_file_drop_filter = LocalFileDropFilter(self)
         self._init_performance_observation()
         self._scan_stage_display = "准备连接"
@@ -1033,6 +1053,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             ("import_worker", "本地导入"),
             ("_export_migration_worker", "旧导出目录迁移"),
             ("claim_export_worker", "报销组导出"),
+            ("_overview_preflight_worker", "工作台材料检查"),
+            ("_export_preflight_worker", "导出材料检查"),
             ("_hci_history_worker", "历史记录重检"),
             ("_redownload_worker", "重新下载发票"),
             ("_reparse_worker", "重新解析发票"),
@@ -1226,10 +1248,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.show()
 
         self.write_log(f" [系统启动] First Invoice List Loaded: 成功检索并渲染首批数据 (耗时: {load_time - start_time:.4f}秒)")
-        # Keep the startup timing in the log; the status bar is user-facing and
-        # only surfaces a notice the worker can act on.
-        if getattr(self, "_first_load_notice", None):
-            self.statusBar().showMessage(str(self._first_load_notice), 6000)
+        # Paging is explained by the record count and its tooltip. Keep startup
+        # guidance out of the shared status bar when moving to another task.
         self._start_export_migration()
 
     def closeEvent(self, event):
@@ -1391,12 +1411,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         else:
             nav_collapsed = bool(self._nav_collapsed_manual)
         self._nav_compact = nav_collapsed
-        search_placeholder = (
-            "搜索发票号 / 销售方 / 购买方 / 金额    Ctrl + F"
-            if metrics.compact
-            else "搜索发票号 / 销售方 / 购买方 / 金额 / 邮件主题    Ctrl + F"
-        )
-        self.txt_search.setPlaceholderText(search_placeholder)
+        self.txt_search.setPlaceholderText("搜索票号、销售方或金额   Ctrl + F")
+        self.txt_search.setToolTip("搜索票号、销售方、购买方、金额或邮件主题（Ctrl+F）")
         nav_width = (
             SIDEBAR_COLLAPSED_WIDTH
             if nav_collapsed
@@ -1421,12 +1437,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.setMinimumSize(min_window_width, 530)
         if hasattr(self, "thumbnail_rail"):
             self.thumbnail_rail.setFixedWidth(metrics.thumbnail_width)
-        self.btn_more.setText("更多")
+
         self.btn_toolbar_user.setMinimumWidth(96 if not metrics.compact else 84)
-        for card in self.filter_buttons.values():
-            card.setMinimumWidth(118)
-            card.setMaximumWidth(160)
-            card.updateGeometry()
+        self.status_segment_control.refresh_geometry()
         self.workbench_nav_title.setVisible(not nav_collapsed)
         self.workbench_nav_subtitle.setVisible(not nav_collapsed)
         self.workbench_nav_spacer.setVisible(not nav_collapsed)
@@ -1558,18 +1571,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 self._apply_workbench_metrics(args[0].width(), args[0].height())
 
     def _position_batch_review_bar(self) -> None:
-        """Keep the floating batch bar pinned to the card bottom."""
+        # The footer participates in layout so it cannot cover selectable rows.
         bar = getattr(self, "batch_review_bar", None)
-        card = getattr(self, "left_upper_widget", None)
-        if bar is None or card is None:
-            return
-        if not bar.isVisible():
-            return
-        margin = 6
-        width = max(0, card.width() - margin * 2)
-        height = min(bar.sizeHint().height(), max(0, card.height() - margin * 2))
-        bar.setGeometry(margin, card.height() - height - margin, width, height)
-        bar.raise_()
+        if bar is not None:
+            bar.updateGeometry()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1661,7 +1666,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         total = sum(sizes)
         if total <= 0:
             return
-        record, preview = clamp_vertical_split(total, sizes[0], record_min=280, preview_min=180)
+        from .review_layout import RECORD_MIN_HEIGHT, PREVIEW_MIN_HEIGHT
+        record, preview = clamp_vertical_split(total, sizes[0], record_min=RECORD_MIN_HEIGHT, preview_min=PREVIEW_MIN_HEIGHT)
+        self._restored_left_splitter_sizes = [record, preview]
         self.left_splitter.setSizes([record, preview])
         self._left_splitter_sizes_initialized = True
 
@@ -1722,18 +1729,29 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         nav_layout.setContentsMargins(12, 14, 12, 14)
         nav_layout.setSpacing(6)
 
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(8)
+        brand_icon = QLabel()
+        brand_icon.setObjectName("WorkbenchBrandIcon")
+        brand_icon.setFixedSize(34, 34)
+        brand_icon.setAlignment(Qt.AlignCenter)
+        brand_icon.setPixmap(IconProvider.icon("brand").pixmap(18, 18))
+        brand_row.addWidget(brand_icon, 0, Qt.AlignVCenter)
+        brand_copy = QVBoxLayout()
+        brand_copy.setSpacing(2)
         nav_title = QLabel("Invoice Hub")
         nav_title.setObjectName("WorkbenchNavTitle")
-        nav_title.setFont(QFont("Segoe UI", 13, QFont.Bold))
-        nav_layout.addWidget(nav_title)
+        brand_copy.addWidget(nav_title)
         self.workbench_nav_title = nav_title
 
         nav_subtitle = QLabel("个人报销工作台")
         nav_subtitle.setObjectName("WorkbenchNavSubtitle")
-        nav_layout.addWidget(nav_subtitle)
+        brand_copy.addWidget(nav_subtitle)
         self.workbench_nav_subtitle = nav_subtitle
+        brand_row.addLayout(brand_copy, 1)
+        nav_layout.addLayout(brand_row)
         self.workbench_nav_spacer = QWidget()
-        self.workbench_nav_spacer.setFixedHeight(6)
+        self.workbench_nav_spacer.setFixedHeight(12)
         nav_layout.addWidget(self.workbench_nav_spacer)
 
         self.workbench_nav_buttons = {}
@@ -1829,7 +1847,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             "发票审核",
             "逐张确认原件、状态和报销组，处理完成后再进入导出。",
         )
-        main_layout.addWidget(self.review_header)
+        self.review_page_bar = QFrame()
+        self.review_page_bar.setObjectName("ReviewPageBar")
+        review_bar_layout = QHBoxLayout(self.review_page_bar)
+        review_bar_layout.setContentsMargins(12, 0, 12, 0)
+        review_bar_layout.setSpacing(12)
+        review_bar_layout.addWidget(self.review_header, 1)
+        main_layout.addWidget(self.review_page_bar)
         self.lbl_review_scope = QLabel()
         self.lbl_review_scope.setObjectName("ReviewScopeChip")
         self.lbl_review_scope.setStyleSheet(
@@ -1901,12 +1925,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.workbench_top_toolbar = QFrame()
         self.workbench_top_toolbar.setObjectName("WorkbenchTopToolbar")
         action_layout = QHBoxLayout(self.workbench_top_toolbar)
-        action_layout.setContentsMargins(0, 10, 0, 4)
+        action_layout.setContentsMargins(0, 4, 0, 4)
         action_layout.setSpacing(8)
 
         self.txt_search = QLineEdit(self.workbench_top_toolbar)
         self.txt_search.setPlaceholderText("搜索发票号 / 销售方 / 购买方 / 金额 / 邮件主题    Ctrl + F")
         self.txt_search.setClearButtonEnabled(True)
+        self.txt_search.addAction(IconProvider.icon("search"), QLineEdit.LeadingPosition)
         self.txt_search.textChanged.connect(self._schedule_invoice_reload)
         self.txt_search.setMinimumWidth(280)
         self.txt_search.setMaximumWidth(320)
@@ -2027,7 +2052,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         action_layout.addWidget(self.btn_more)
         self.btn_toolbar_user.hide()
 
-        main_layout.addWidget(self.workbench_top_toolbar)
+        review_bar_layout.addWidget(self.workbench_top_toolbar)
 
         # 1. Top Filter Bar (36px Compact Segmented Filter Bar)
         self.filter_bar_widget = SummaryStrip()
@@ -2054,7 +2079,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         filter_layout.addStretch()
 
         # Advanced Filter Menu Popup for Secondary Filters
-        self.btn_advanced_filter = make_button("筛选 ▾", variant="secondary", min_width=72)
+        self.btn_advanced_filter = make_button("筛选", variant="secondary", min_width=72)
+        self.btn_advanced_filter.setIcon(IconProvider.icon("filter"))
         self.advanced_filter_menu = QMenu(self)
 
         self.chk_unlinked = QCheckBox("未关联报销组", self)
@@ -2088,7 +2114,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.advanced_filter_menu.addAction(action_show_deleted)
 
         self.btn_advanced_filter.setMenu(self.advanced_filter_menu)
-        filter_layout.addWidget(self.btn_advanced_filter)
+        action_layout.insertWidget(1, self.btn_advanced_filter)
 
         self.btn_reset_filters = make_button("重置", variant="secondary", min_width=60)
         self.btn_reset_filters.clicked.connect(self._reset_invoice_filters)
@@ -2118,7 +2144,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         # 2. Main Content Splitter
         splitter = QSplitter(Qt.Horizontal)
         splitter.setObjectName("WorkbenchMainSplitter")
-        splitter.setHandleWidth(1)
+        splitter.setHandleWidth(DESIGN_V1_METRICS["workspace_gap"])
         splitter.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         splitter.setChildrenCollapsible(True)
         self.main_splitter = splitter
@@ -2131,10 +2157,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         left_layout.setSpacing(6)
 
         # Use QStackedWidget for Table vs Empty State
-        self.left_stack = QStackedWidget()
+        self.left_stack = AdaptiveStackedWidget()
         self.record_header = QFrame()
         self.record_header.setObjectName("InvoiceRecordHeader")
-        self.record_header.setFixedHeight(26)
+        self.record_header.setFixedHeight(28)
         record_header_layout = QHBoxLayout(self.record_header)
         record_header_layout.setContentsMargins(2, 0, 2, 0)
         record_header_layout.setSpacing(8)
@@ -2156,6 +2182,18 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         self.lbl_record_count.mousePressEvent = on_record_count_clicked
         record_header_layout.addWidget(self.lbl_record_count)
+        self.btn_review_previous_page = QToolButton(self.record_header)
+        self.btn_review_next_page = QToolButton(self.record_header)
+        for button, text, caption, delta in (
+            (self.btn_review_previous_page, "‹", "上一页", -1),
+            (self.btn_review_next_page, "›", "下一页", 1),
+        ):
+            button.setText(text)
+            button.setFixedSize(32, 24)
+            button.setToolTip(caption)
+            button.setAccessibleName(caption)
+            button.clicked.connect(lambda checked=False, step=delta: self._change_review_page(step))
+            record_header_layout.addWidget(button)
         record_header_layout.addStretch(1)
         self.lbl_record_sort = QLabel("按费用日期倒序")
         self.lbl_record_sort.setObjectName("InvoiceRecordSort")
@@ -2167,14 +2205,14 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         )
         self.btn_return_claim = make_button("返回报销组", variant="secondary")
         self.btn_return_claim.hide()
-        self.btn_return_claim.clicked.connect(lambda: self._switch_main_page("export"))
+        self.btn_return_claim.clicked.connect(self._return_to_export_group)
         record_header_layout.addWidget(self.btn_return_claim)
         self.lbl_record_selection = QLabel("已选 0 张")
         self.lbl_record_selection.setObjectName("InvoiceRecordSelection")
         record_header_layout.addWidget(self.lbl_record_selection)
         self.btn_review_batch_menu = QToolButton(self.record_header)
-        self.btn_review_batch_menu.setText("批量 ▾")
-        self.btn_review_batch_menu.setMinimumHeight(32)
+        self.btn_review_batch_menu.setText("批量操作")
+        self.btn_review_batch_menu.setFixedHeight(24)
         self.btn_review_batch_menu.setToolTip("区分已加载记录和全部筛选结果；批量通过会跳过异常记录")
         self.btn_review_batch_menu.setPopupMode(QToolButton.InstantPopup)
         self.review_batch_menu = QMenu(self.btn_review_batch_menu)
@@ -2212,9 +2250,20 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         record_header_layout.addWidget(self.btn_toggle_review_detail)
         self._update_review_detail_toggle_button()
 
+        from PySide6.QtGui import QFontDatabase
+
+        self._ledger_font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+        self._ledger_font.setPixelSize(12)
+        from .dark_mode import dark_stylesheet, prefers_dark
+
+        secondary = DESIGN_V1_COLORS["muted"]
+        self._ledger_secondary_color = QColor(dark_stylesheet(secondary) if prefers_dark() else secondary)
         self.table = QTableWidget()
         self.table.setColumnCount(len(VISIBLE_COLUMN_DEFINITIONS))
         self.table.setHorizontalHeaderLabels([label for _key, label in VISIBLE_COLUMN_DEFINITIONS])
+        header = self.table.horizontalHeader()
+        for visual_index, logical_index in enumerate((4, 2, 3, 5, 0, 1, 6)):
+            header.moveSection(header.visualIndex(logical_index), visual_index)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -2254,101 +2303,47 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         # Empty State Widget
         self.empty_widget = QWidget()
+        self.empty_widget.setObjectName("ReviewEmptyState")
         empty_layout = QVBoxLayout(self.empty_widget)
-        empty_layout.setContentsMargins(8, 5, 8, 5)
-        empty_layout.setSpacing(7)
+        empty_layout.setContentsMargins(24, 16, 24, 16)
+        empty_layout.setSpacing(12)
+        empty_layout.addStretch(1)
 
-        self.lbl_empty_title = QLabel("当前没有发票记录")
-        self.lbl_empty_title.setFont(QFont("Segoe UI", 13, QFont.Bold))
-        self.lbl_empty_title.setProperty("role", "emphasis")
+        empty_icon = QLabel()
+        empty_icon.setObjectName("WorkbenchBrandIcon")
+        empty_icon.setFixedSize(48, 48)
+        empty_icon.setAlignment(Qt.AlignCenter)
+        empty_icon.setPixmap(IconProvider.icon("brand").pixmap(18, 18))
+        empty_layout.addWidget(empty_icon, 0, Qt.AlignHCenter)
+        self.lbl_empty_title = QLabel("还没有发票")
+        self.lbl_empty_title.setProperty("class", "EmptyPageTitle")
+        self.lbl_empty_title.setAlignment(Qt.AlignCenter)
         empty_layout.addWidget(self.lbl_empty_title)
 
-        self.lbl_guide = QLabel(
-            "从导入、核对到报销组导出，按这三步开始整理。"
-        )
-        self.lbl_guide.setFont(QFont("Segoe UI", 10))
-        self.lbl_guide.setProperty("role", "guide")
+        self.lbl_guide = QLabel("导入后即可核对票面、补充材料，并生成报销包。")
+        self.lbl_guide.setProperty("role", "guidePlain")
         self.lbl_guide.setAlignment(Qt.AlignCenter)
         self.lbl_guide.setWordWrap(True)
         empty_layout.addWidget(self.lbl_guide)
 
         self.empty_onboarding_widget = QWidget()
-        onboarding_layout = QHBoxLayout(self.empty_onboarding_widget)
-        onboarding_layout.setContentsMargins(0, 0, 0, 0)
-        onboarding_layout.setSpacing(7)
-        onboarding_layout.setAlignment(Qt.AlignTop)
-        self.empty_step_cards = []
-
-        def make_empty_step(number: str, title: str, description: str):
-            card = QFrame(self.empty_onboarding_widget)
-            card.setObjectName("EmptyOnboardingStep")
-            # Cap the step cards at their content height: stretching them
-            # to fill the left column left the actions stranded far below
-            # the one-line descriptions on first run.
-            card.setMaximumHeight(210)
-            card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-            card.setFrameShape(QFrame.StyledPanel)
-            card.setStyleSheet(
-                "QFrame#EmptyOnboardingStep { background: #FFFFFF; border: 1px solid #D0D5DD; border-radius: 8px; }"
-                "QLabel { border: none; background: transparent; }"
-            )
-            card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(8, 7, 8, 7)
-            card_layout.setSpacing(5)
-            heading = QLabel(f"{number}  {title}", card)
-            heading.setFont(QFont("Segoe UI", 10, QFont.Bold))
-            heading.setProperty("role", "strong")
-            detail = QLabel(description, card)
-            detail.setFont(QFont("Segoe UI", 9))
-            detail.setWordWrap(True)
-            detail.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-            detail.setProperty("role", "guide")
-            card_layout.addWidget(heading)
-            card_layout.addWidget(detail, 1)
-            onboarding_layout.addWidget(card, 1)
-            self.empty_step_cards.append(card)
-            return card_layout
-
-        import_layout = make_empty_step(
-            "01", "导入票据", "选择本地文件、拖入窗口，或用手机扫码上传。"
-        )
-        import_actions = QHBoxLayout()
-        import_actions.setSpacing(4)
-        self.empty_btn_import = make_button("本地导入", variant="primary", min_width=72)
+        onboarding = QVBoxLayout(self.empty_onboarding_widget)
+        onboarding.setContentsMargins(0, 0, 0, 0)
+        onboarding.setSpacing(8)
+        self.empty_btn_import = make_button("本地导入", variant="primary")
         self.empty_btn_import.clicked.connect(self._import_local_clicked)
-        import_actions.addWidget(self.empty_btn_import, 1)
+        onboarding.addWidget(self.empty_btn_import, 0, Qt.AlignHCenter)
 
-        self.empty_btn_mobile_upload = make_button("手机扫码", variant="secondary", min_width=72)
+        other_sources = QHBoxLayout()
+        other_sources.setAlignment(Qt.AlignCenter)
+        self.empty_btn_settings = make_button("邮箱导入", variant="ghost")
+        self.empty_btn_settings.clicked.connect(lambda: self._switch_main_page("imports", sub_tab=2))
+        self.empty_btn_mobile_upload = make_button("手机扫码", variant="ghost")
         self.empty_btn_mobile_upload.clicked.connect(self._mobile_upload_clicked)
-        import_actions.addWidget(self.empty_btn_mobile_upload, 1)
-        import_layout.addLayout(import_actions)
-
-        mail_actions = QHBoxLayout()
-        mail_actions.setSpacing(4)
-        self.empty_btn_settings = make_button("配置邮箱", variant="secondary", min_width=66)
-        self.empty_btn_settings.clicked.connect(lambda: self._switch_main_page("settings", sub_tab=1))
-        mail_actions.addWidget(self.empty_btn_settings, 1)
-
-        self.empty_btn_scan = make_button("扫描邮箱", variant="secondary", min_width=66)
-        self.empty_btn_scan.clicked.connect(self._scan_email_clicked)
-        mail_actions.addWidget(self.empty_btn_scan, 1)
-        import_layout.addLayout(mail_actions)
-
-        review_layout = make_empty_step(
-            "02", "核对发票", "检查销售方、金额、日期和证明材料，再确认审核状态。"
-        )
-        self.empty_btn_review = make_button("进入审核", variant="secondary", min_width=80)
-        self.empty_btn_review.clicked.connect(self._open_review_from_empty_state)
-        review_layout.addWidget(self.empty_btn_review)
-
-        export_layout = make_empty_step(
-            "03", "归组并导出", "将通过的发票关联到报销组，检查完整性后生成报销包。"
-        )
-        self.empty_btn_export = make_button("报销组与导出", variant="secondary", min_width=90)
-        self.empty_btn_export.clicked.connect(lambda: self._switch_main_page("export"))
-        export_layout.addWidget(self.empty_btn_export)
-
-        empty_layout.addWidget(self.empty_onboarding_widget, 1)
+        other_sources.addWidget(self.empty_btn_settings)
+        other_sources.addWidget(self.empty_btn_mobile_upload)
+        onboarding.addLayout(other_sources)
+        empty_layout.addWidget(self.empty_onboarding_widget)
 
         # Search / filter fail actions
         self.empty_filter_actions = QWidget(self.empty_widget)
@@ -2359,12 +2354,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.empty_btn_clear_search = make_button("清空搜索", variant="primary", min_width=76)
         self.empty_btn_clear_search.clicked.connect(self._clear_search_clicked)
 
-        self.empty_btn_reset_filters = make_button("重置筛选", variant="secondary", min_width=76)
+        self.empty_btn_reset_filters = make_button("清除筛选", variant="secondary", min_width=76)
         self.empty_btn_reset_filters.clicked.connect(self._reset_invoice_filters)
         filter_action_layout.addWidget(self.empty_btn_clear_search)
         filter_action_layout.addWidget(self.empty_btn_reset_filters)
         empty_layout.addWidget(self.empty_filter_actions)
         self.empty_filter_actions.hide()
+        empty_layout.addStretch(1)
 
         self.left_stack.addWidget(self.empty_widget)
 
@@ -2394,9 +2390,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.batch_review_bar.ignore_requested.connect(self._batch_ignore_selected)
         self.batch_review_bar.clear_requested.connect(self.table.clearSelection)
         self.batch_review_bar.evidence_requested.connect(self._manage_selected_evidence)
-        # P2-12: float the batch bar over the card bottom so selecting rows no
-        # longer changes the table height (no layout jump).
-        self.batch_review_bar.setParent(self.left_upper_widget)
+        # Reserve footer space while batch actions are shown; rows stay reachable.
+        left_upper_layout.addWidget(self.batch_review_bar)
         self.batch_review_bar.hide()
         self.batch_review_bar.visibility_changed.connect(self._position_batch_review_bar)
         self.table.itemSelectionChanged.connect(self._sync_batch_review_controls)
@@ -2428,7 +2423,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 super().__init__(Qt.Vertical, parent)
                 self._upper = upper
                 self._lower = lower
-                self._sizes = [230, 520]
+                self._sizes = [310, 440]
             def widget(self, index: int):
                 if index == 0:
                     return self._upper
@@ -2449,6 +2444,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self._setup_detail_panel()
         splitter.addWidget(self._detail_panel)
         self._proxy_detail_panel_attrs()
+        self._init_review_assignment_controls()
         # Populate category dropdown after proxies are set up
         self._refresh_category_options()
 
@@ -2678,6 +2674,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             on_claim_combo_changed=self._update_claim_total,
         )
         self._detail_panel = InvoiceDetailPanel(callbacks=cbs)
+        self._detail_panel.setObjectName("InvoiceInspector")
+        self._detail_panel.setAttribute(Qt.WA_StyledBackground, True)
+        inspector_title = QLabel("发票详情", self._detail_panel)
+        inspector_title.setObjectName("InvoiceInspectorTitle")
+        inspector_title.setContentsMargins(8, 4, 8, 4)
+        self._detail_panel.layout().insertWidget(0, inspector_title)
         self._detail_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def _proxy_detail_panel_attrs(self):
@@ -2796,6 +2798,35 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.lbl_evidence_missing = dp.lbl_evidence_missing
         self.btn_add_evidence = dp.btn_add_evidence
         self.update_evidence_row = dp.update_evidence_row
+
+    def _init_review_assignment_controls(self):
+        """Build the visible assignment target and reversible result feedback."""
+        self.review_claim_target = QComboBox(self.workbench_top_toolbar)
+        self.review_claim_target.setModel(self.combo_claims.model())
+        self.review_claim_target.setAccessibleName("加入目标报销组，Ctrl+G 加入当前发票")
+        self.review_claim_target.setPlaceholderText("请选择加入目标")
+        self.review_claim_target.setMinimumContentsLength(12)
+        self.review_claim_target.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.review_claim_target.setMinimumWidth(140)
+        self.review_claim_target.setMaximumWidth(260)
+        self.review_claim_target.activated.connect(self._choose_review_claim_target)
+        self.combo_claims.activated.connect(self._choose_review_claim_target)
+        target_label = QLabel("加入目标", self.workbench_top_toolbar)
+        target_label.setBuddy(self.review_claim_target)
+        toolbar_layout = self.workbench_top_toolbar.layout()
+        toolbar_layout.insertWidget(toolbar_layout.indexOf(self.btn_more), target_label)
+        toolbar_layout.insertWidget(toolbar_layout.indexOf(self.btn_more), self.review_claim_target)
+        self.claim_assignment_feedback = QWidget(self)
+        feedback_layout = QHBoxLayout(self.claim_assignment_feedback)
+        feedback_layout.setContentsMargins(0, 0, 0, 0)
+        self.lbl_claim_assignment_feedback = ElidedTextLabel("", self.claim_assignment_feedback)
+        self.lbl_claim_assignment_feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.btn_undo_claim_assignment = make_button("撤销归组", variant="ghost")
+        self.btn_undo_claim_assignment.clicked.connect(self._undo_claim_assignment)
+        feedback_layout.addWidget(self.lbl_claim_assignment_feedback, 1)
+        feedback_layout.addWidget(self.btn_undo_claim_assignment)
+        self.statusBar().addWidget(self.claim_assignment_feedback, 1)
+        self.claim_assignment_feedback.hide()
 
     def _set_right_panel_state(self, has_records: bool):
         if not hasattr(self, "right_stack") or self.right_stack is None:
@@ -2930,15 +2961,15 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
     def _reapply_review_sort(self) -> None:
         state = getattr(self, "_column_sort_state", None)
-        if state is None or not hasattr(self, "table") or self.table.rowCount() < 2:
-            return
-        header = self.table.horizontalHeader()
-        self.table.sortItems(state[0], state[1])
-        header.setSortIndicator(state[0], state[1])
-        header.setSortIndicatorShown(True)
+        if state is not None:
+            header = self.table.horizontalHeader()
+            header.setSortIndicator(state[0], state[1])
+            header.setSortIndicatorShown(True)
 
     def _sort_review_table_by(self, section: int) -> None:
-        if section < 0 or section >= len(VISIBLE_COLUMN_DEFINITIONS):
+        if not 0 <= section < len(VISIBLE_COLUMN_DEFINITIONS):
+            return
+        if not self._persist_invoice_note():
             return
         state = getattr(self, "_column_sort_state", None)
         order = (
@@ -2946,25 +2977,52 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             if state and state[0] == section and state[1] == Qt.AscendingOrder
             else Qt.AscendingOrder
         )
-        prev_row = self.table.currentRow()
-        prev_id = (
-            self.invoices_list[prev_row].get("id")
-            if 0 <= prev_row < len(self.invoices_list)
-            else None
-        )
+        selected_ids = self._selected_batch_invoice_ids()
+        current_row = self.table.currentRow()
+        focused_id = (self.invoices_list[current_row]["id"]
+                      if 0 <= current_row < len(self.invoices_list) else None)
+        anchor_id = focused_id if focused_id in selected_ids else next(iter(selected_ids), None)
         self._column_sort_state = (section, order)
-        header = self.table.horizontalHeader()
-        self.table.sortItems(section, order)
-        header.setSortIndicator(section, order)
-        header.setSortIndicatorShown(True)
-        row = self._table_row_for_invoice_id(prev_id)
-        if row >= 0:
+        query = self._build_review_query(status=self.current_filter_status)
+        try:
+            ranks = self.db.review_invoice_positions(query, selected_ids)
+        except sqlite3.Error:
+            self._column_sort_state = state
+            self.statusBar().showMessage("暂时无法排序，请重试。", 5000)
+            return
+        # Sorting never grows the render window to a selection's absolute rank.
+        limit = max(50, min(200, len(self.invoices_list)))
+        spans_pages = bool(ranks and max(ranks) - min(ranks) >= limit)
+        start = (min(ranks) // 50) * 50 if ranks else 0
+        if ranks and not spans_pages:
+            start = max(start, max(ranks) - limit + 1)
+        self._column_filters_load_all = False
+        self._review_window_requested_offset = start
+        self._review_sort_reload_limit = limit
+        try:
+            self._load_invoices(preserve_invoice_id=anchor_id)
+        finally:
+            self._review_sort_reload_limit = None
+            self._review_window_requested_offset = None
+        if selected_ids:
+            selected = set() if spans_pages else set(selected_ids)
             self.table.blockSignals(True)
             try:
-                self._apply_single_row_selection(row)
+                model = self.table.selectionModel()
+                anchor_row = self._table_row_for_invoice_id(anchor_id)
+                if anchor_row >= 0 and not spans_pages:
+                    # The view API updates both currentIndex and the Shift anchor.
+                    self.table.setCurrentIndex(self.table.model().index(anchor_row, 0))
+                self.table.clearSelection()
+                for row, invoice in enumerate(self.invoices_list):
+                    if invoice["id"] in selected:
+                        model.select(self.table.model().index(row, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
             finally:
                 self.table.blockSignals(False)
-            self._ensure_single_row_selection(row)
+            self._on_table_selection_changed()
+        if spans_pages:
+            self.statusBar().showMessage("所选发票排序后分布于多个页面，已清空选择；请在当前页重新选择后操作。", 10000)
+        self._reapply_review_sort()
 
     def _on_header_section_clicked(self, section: int) -> None:
         """Header body sorts; the left-edge arrow zone opens the filter popup."""
@@ -3052,12 +3110,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if viewport_w <= 0:
             return
         # Native fonts, DPI and expanded navigation can leave far less table
-        # space than the outer window width suggests. Hide columns in tiers
-        # so the completeness （资料） column survives longest: it is the
-        # queue-scanning signal, while date/claim remain in the detail pane.
-        self.table.setColumnHidden(2, viewport_w < 720)   # 日期
-        self.table.setColumnHidden(6, viewport_w < 560)   # 报销组
-        self.table.setColumnHidden(1, viewport_w < 480)   # 资料
+        # space than the outer window width suggests. Mirrors the review
+        # layout contract: keep date visible for ticket verification, hide
+        # only the completeness column below 640px, floor the amount column.
+        self.table.setColumnHidden(1, viewport_w < 640)
+        self.table.setColumnHidden(2, False)
+        self.table.setColumnWidth(3, max(120, self.table.columnWidth(3)))
         other_w = 0
         for i in range(self.table.columnCount()):
             if i != 4 and not self.table.isColumnHidden(i):
@@ -3069,6 +3127,24 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         header.blockSignals(False)
 
     def eventFilter(self, obj, event):
+        if (
+            isinstance(obj, (QAbstractButton, QTabBar))
+            and obj.property("reviewKeyControl")
+            and event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress)
+            and event.key() in (Qt.Key_Return, Qt.Key_Enter)
+            and event.modifiers() == Qt.NoModifier
+        ):
+            # Focused controls own activation, even when moved into focus preview.
+            # A review-wide Enter shortcut must never approve instead of clicking.
+            event.accept()
+            if event.type() == QEvent.KeyPress and not event.isAutoRepeat():
+                if isinstance(obj, QAbstractButton) and obj.isEnabled():
+                    menu = getattr(obj, "menu", lambda: None)()
+                    if menu is not None:
+                        menu.popup(obj.mapToGlobal(QPoint(0, obj.height())))
+                    else:
+                        obj.click()
+            return True
         reason_editor = getattr(self, "txt_invoice_reason_inline", None)
         if (
             obj is reason_editor
@@ -3129,10 +3205,14 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if not getattr(self, "_shutdown_requested", False):
             self._adjust_column_4_width()
 
-    def _invoke_workbench_action(self, action) -> bool:
-        if QApplication.activeModalWidget() is not None:
+    def _invoke_workbench_action(self, action, *, sequence: str = "") -> bool:
+        if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
             return False
-        if is_keyboard_input_target(QApplication.focusWidget()):
+        focused = QApplication.focusWidget()
+        choosing_target = sequence == "Ctrl+G" and focused is getattr(self, "review_claim_target", None)
+        if is_keyboard_input_target(focused) and not choosing_target:
+            return False
+        if sequence in {"Return", "Enter"} and isinstance(focused, (QAbstractButton, QTabBar)):
             return False
         action()
         return True
@@ -3219,13 +3299,18 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if getattr(self, "_column_filter_popup", None) is not None:
             self._column_filter_popup.close()
         if getattr(self, "_review_scope_ids", ()) or getattr(self, "_review_scope_total", 0):
-            self._return_from_review_scope()
+            if getattr(self, "_review_scope_origin", "") == "export":
+                self._return_to_export_group()
+            else:
+                self._return_from_review_scope()
 
     def _register_shortcut(self, target_widget, store: dict[str, QShortcut], sequence: str, action, *, guarded: bool = True) -> None:
-        shortcut = QShortcut(QKeySequence(sequence), target_widget)
-        shortcut.setContext(Qt.WindowShortcut)
+        review_only = guarded and target_widget is self
+        owner = self.workbench_content if review_only else target_widget
+        shortcut = QShortcut(QKeySequence(sequence), owner)
+        shortcut.setContext(Qt.WidgetWithChildrenShortcut if review_only else Qt.WindowShortcut)
         if guarded:
-            shortcut.activated.connect(lambda callback=action: self._invoke_workbench_action(callback))
+            shortcut.activated.connect(lambda callback=action, key=sequence: self._invoke_workbench_action(callback, sequence=key))
         else:
             shortcut.activated.connect(action)
         store[sequence] = shortcut
@@ -3267,6 +3352,66 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             return False
         return self._current_page_key() != page_key
 
+    def _page_materials(self, invoices, page_key: str, *, defer: bool, refresh: str = "page"):
+        """Reuse a one-shot result, or defer large file reads off the event loop."""
+        from ..claim_export import inspect_materials_for_invoices, material_inspection_signature
+        if not defer or len(invoices) < 500:
+            return inspect_materials_for_invoices(invoices, RUNTIME_DIR)
+        signature = material_inspection_signature(invoices)
+        setattr(self, f"_{page_key}_material_refresh", refresh)
+        result_attr = f"_{page_key}_material_result"
+        cached = getattr(self, result_attr, None)
+        setattr(self, result_attr, None)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        worker_attr = f"_{page_key}_preflight_worker"
+        worker = getattr(self, worker_attr, None)
+        if worker is not None and worker.isRunning():
+            if worker.signature != signature:
+                worker.request_cancel()
+            return None
+        if getattr(self, "_shutdown_requested", False):
+            return None
+        worker = MaterialPreflightWorker(invoices, RUNTIME_DIR, signature, parent=self)
+        setattr(self, worker_attr, worker)
+        worker.result.connect(lambda result: self._material_preflight_result(page_key, worker, result))
+        worker.error.connect(lambda error: self._material_preflight_error(page_key, worker, error))
+        worker.finished.connect(lambda: self._material_preflight_finished(page_key, worker))
+        worker.start()
+        return None
+
+    def _material_preflight_result(self, page_key, worker, result):
+        if self._worker_callback_allowed() and getattr(self, f"_{page_key}_preflight_worker", None) is worker:
+            setattr(self, f"_{page_key}_material_result", result)
+
+    def _material_preflight_error(self, page_key, worker, error):
+        _log.warning("Material preflight failed: %s", error)
+        unavailable = {"attachment_available": False, "attachment_reason": "inspection_failed",
+                       "missing_extra": False, "unavailable_extra": True}
+        self._material_preflight_result(page_key, worker, (worker.signature, [unavailable] * len(worker.invoices)))
+        if self._worker_callback_allowed():
+            self.statusBar().showMessage("文件检查失败，请刷新后重试。", 5000)
+
+    def _material_preflight_finished(self, page_key, worker):
+        attr = f"_{page_key}_preflight_worker"
+        if getattr(self, attr, None) is not worker:
+            return
+        setattr(self, attr, None)
+        if not self._worker_callback_allowed():
+            return
+        worker.deleteLater()
+        restoring = (getattr(self, "_complete_backup_mode", "") == "restore"
+                     and self._data_operation_gate.owner == "完整备份操作")
+        if self._current_page_key() == page_key and not restoring:
+            if page_key == "export" and getattr(self, "_export_material_refresh", "page") == "selection":
+                self._sync_export_claim_selection()
+            else:
+                getattr(self, f"_refresh_{page_key}_page")()
+        else:
+            # Hidden pages inspect again when visited; never retain old file results.
+            setattr(self, f"_{page_key}_material_result", None)
+            setattr(self, f"{page_key}_dirty", True)
+
     def _collect_overview_metrics(self) -> dict | None:
         if not hasattr(self, "db") or self.db is None:
             return None
@@ -3276,20 +3421,19 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         except Exception:
             return None
 
-        month_total = Decimal("0")
-        for raw_amount in counts.get("month_amounts", ()):
-            try:
-                amount_value = Decimal(str(raw_amount or "0").replace(",", "").strip() or "0")
-            except (InvalidOperation, ValueError):
-                continue
-            if amount_value.is_finite():
-                month_total += amount_value
+        month_rows = counts.get("month_invoices", [
+            {"total_amount": value, "currency": "CNY"} for value in counts.get("month_amounts", ())
+        ])
+        month_total = currency_amounts(month_rows).get("CNY", Decimal("0"))
+        month_total_text = currency_total(month_rows)
         export_ready = 0
+        materials_pending = False
 
         try:
-            from ..claim_export import inspect_materials_for_invoices
+            from ..claim_export import export_preflight_blockers
 
-            claims = self.db.list_claim_groups()
+            claims = [claim for claim in self.db.list_claim_groups() if claim.get("status") != "reimbursed"]
+            duplicate_ids = self.db.duplicate_review_snapshot()["duplicate"]
             claim_invoices: dict[int, list[dict]] = {}
             material_invoices: list[dict] = []
             for claim in claims:
@@ -3303,27 +3447,23 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                         material_invoices.append(inv)
             # One inspection pass for the whole page: the per-claim calls used
             # to wait for their own small batch, which left the pool idle.
-            inspected = inspect_materials_for_invoices(material_invoices, RUNTIME_DIR)
+            inspected = self._page_materials(material_invoices, "overview",
+                defer=getattr(self, "_overview_defer_materials", False))
+            materials_pending = inspected is None
             materials_by_id = {
                 int(inv.get("id")): result
-                for inv, result in zip(material_invoices, inspected)
+                for inv, result in zip(material_invoices, inspected or [])
             }
-            for claim in claims:
+            for claim in ([] if materials_pending else claims):
                 claim_id = int(claim.get("id"))
                 stats = self._claim_export_preflight_stats_for_range(
                     claim_id,
                     include_to_review=False,
                     invoices=claim_invoices.get(claim_id, []),
                     materials_by_id=materials_by_id,
+                    duplicate_ids=duplicate_ids,
                 )
-                if (
-                    int(stats.get(APPROVED, 0) or 0)
-                    and not int(stats.get("missing_attachment", 0) or 0)
-                    and not int(stats.get("missing_amount", 0) or 0)
-                    and not int(stats.get("invalid_amount", 0) or 0)
-                    and not int(stats.get("missing_extra", 0) or 0)
-                    and not int(stats.get("unavailable_extra", 0) or 0)
-                ):
+                if int(stats.get(APPROVED, 0) or 0) and not export_preflight_blockers(stats):
                     export_ready += 1
         except Exception:
             export_ready = 0
@@ -3334,6 +3474,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             "error": int(counts.get("error", 0)),
             "needs_fix": int(counts.get("needs_fix", 0)),
             "month_total": month_total,
+            "month_total_text": month_total_text,
+            "materials_pending": materials_pending,
             "export_ready": export_ready,
             "total": int(counts.get("total", 0)),
         }
@@ -3357,7 +3499,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             return
         self.overview_dirty = False
         performance_trace = self._performance_probe.begin("list_refresh", surface="overview")
-        metrics = self._collect_overview_metrics()
+        self._overview_defer_materials = True
+        try:
+            metrics = self._collect_overview_metrics()
+        finally:
+            self._overview_defer_materials = False
         self._overview_metric_snapshot = metrics
         if performance_trace is not None:
             performance_trace.mark("metrics_query")
@@ -3372,9 +3518,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.overview_state_stack.show_error("无法读取工作台数据", retry=retry)
             for label in self.overview_value_labels.values():
                 label.set_value("—")
+            self.lbl_overview_month_total.setText("本月 —")
             if performance_trace is not None:
                 performance_trace.finish("error_state", surface="overview")
             return
+
+        self.lbl_overview_month_total.setText(f"本月 {metrics['month_total_text']}")
 
         if metrics["total"] == 0:
             action = make_button("开始导入", variant="primary")
@@ -3397,7 +3546,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.overview_value_labels["to_review"].set_value(f"{metrics['to_review']} 张")
         self.overview_value_labels["error"].set_value(f"{metrics['error']} 张")
         self.overview_value_labels["needs_fix"].set_value(f"{metrics['needs_fix']} 张")
-        self.overview_value_labels["export_ready"].set_value(f"{metrics['export_ready']} 组")
+        self.overview_value_labels["export_ready"].set_value(
+            "检查中…" if metrics.get("materials_pending") else f"{metrics['export_ready']} 组")
         activity, new_pending = self._latest_new_invoice_activity()
         self._set_import_review_result_scope(
             activity,
@@ -3432,7 +3582,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.btn_overview_new_review.setEnabled(True)
             self.btn_overview_history_review.setText("继续历史待办")
         else:
-            self.lbl_overview_recent_imports.setText(f"继续审核 {metrics['to_review']} 张发票。")
+            self.lbl_overview_recent_imports.setText("默认仅同步新邮件，已有记录保持原样。")
             self.btn_overview_new_review.setEnabled(True)
             self.btn_overview_new_review.setVisible(False)
             self.btn_overview_history_review.setText("开始审核")
@@ -3448,7 +3598,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 self.lbl_overview_next_actions.setText("当前队列较干净，可以直接检查报销组并准备导出。")
         if hasattr(self, "lbl_overview_export_hint"):
             self.lbl_overview_export_hint.setText(
-                f"待补全 {metrics['needs_fix']} 张 · 异常 {metrics['error']} 张 · 可导出 {metrics['export_ready']} 组。"
+                "正在检查报销组原件和材料…" if metrics.get("materials_pending") else
+                ("可直接进入报销组，确认范围后导出。" if metrics['export_ready'] else "进入报销组查看待处理项，补齐后再导出。")
             )
         if hasattr(self, "overview_timeline"):
             self.overview_timeline.clear()
@@ -3458,9 +3609,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 self.overview_timeline.add_entry(when, source, description)
             elif last_scan:
                 self.overview_timeline.add_entry("最近", "邮箱扫描", self._format_scan_result_for_people(last_scan).replace("最近扫描：", ""))
-            else:
-                self.overview_timeline.add_entry("今天", "待办更新", f"待审核 {metrics['to_review']} 张")
-            self.overview_timeline.add_entry("当前", "报销组", f"可导出 {metrics['export_ready']} 组 · 本月 ¥{metrics['month_total']:.2f}")
+            if hasattr(self, "overview_activity_card"):
+                self.overview_activity_card.setVisible(activity is not None or bool(last_scan))
         if performance_trace is not None:
             performance_trace.finish("layout_schedule", surface="overview")
 
@@ -3683,6 +3833,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 self._mark_completion_page_dirty(page_key)
 
     def _clear_review_scope(self, *, reload: bool = True) -> None:
+        self._review_scope_origin = ""
         if not getattr(self, "_review_scope_ids", ()) and not getattr(self, "_review_scope_total", 0):
             return
         self._review_scope_ids = ()
@@ -3697,6 +3848,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         completion = getattr(self, "review_scope_completion", None)
         if label is None or completion is None:
             return
+        self.btn_return_claim.setVisible(getattr(self, "_review_scope_origin", "") == "export")
         scope_ids = tuple(getattr(self, "_review_scope_ids", ()))
         total = int(getattr(self, "_review_scope_total", 0) or 0)
         if not scope_ids and not total:
@@ -3710,6 +3862,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             invoice_ids=scope_ids,
         )) if scope_ids else 0
         has_restored = bool(getattr(self, "_review_scope_has_restored", False))
+        if getattr(self, "_review_scope_origin", "") == "export":
+            label.setText(f"来自报销组 · {total} 张记录 · {pending} 张待审核")
+            label.show()
+            completion.hide()
+            self.btn_review_scope_duplicates.hide()
+            return
         if pending:
             prefix = "本次导入" if has_restored else "本次新增"
             duplicate_count = len(getattr(self, "_review_scope_duplicate_outcomes", ()))
@@ -3805,6 +3963,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 else False
             )
         ) or bool(getattr(controller, "is_starting", False))
+        compact_task = current_source == 'local' or (current_source == 'mobile' and not mobile_active)
 
         # Rule A: Source selection card always stays at the top full row.
         self.imports_shell_layout.setDirection(QBoxLayout.TopToBottom)
@@ -3844,7 +4003,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.import_main_row_layout.setStretch(1, 0)
             self.import_main_row_layout.setAlignment(Qt.AlignTop)
 
-            if current_source == "local":
+            if compact_task:
                 self.import_task_stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
             else:
                 self.import_task_stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -3864,7 +4023,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 self.import_main_row_layout.setStretch(1, 0)
                 self.import_main_row_layout.setAlignment(Qt.AlignTop)
 
-            if current_source == "local":
+            if compact_task:
                 self.import_task_stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
             else:
                 self.import_task_stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -3876,7 +4035,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.import_mail_recent_card.setMaximumWidth(16777215)
 
         self.import_local_task_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        self.import_mobile_task_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.import_mobile_task_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred if mobile_active else QSizePolicy.Maximum)
         self.import_mail_accounts_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
 
         self.imports_workspace_host.setMinimumWidth(0)
@@ -3899,6 +4058,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             return
         self._scan_selected_email_accounts()
 
+    def _clear_local_failure_details(self) -> None:
+        for activity in self._import_activities:
+            activity.local_failure_details = ()
+        button = getattr(self, "btn_import_recent_failures", None)
+        if button is not None:
+            button.hide()
+
     def _record_import_activity(
         self,
         source: str,
@@ -3914,14 +4080,21 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         new_invoice_ids: tuple[int, ...] | list[int] = (),
         review_invoice_ids: tuple[int, ...] | list[int] | None = None,
         duplicate_outcomes: tuple[dict, ...] | list[dict] = (),
+        local_failure_details: tuple[dict, ...] | list[dict] = (),
     ) -> ImportActivity:
         """Record a structured import outcome for the in-session result surface."""
+        self._clear_local_failure_details()
         normalized_batch = str(batch_id or "").strip()
         normalized_new_ids = tuple(dict.fromkeys(int(invoice_id) for invoice_id in new_invoice_ids if int(invoice_id) > 0))
         normalized_added = max(0, int(added or 0))
         normalized_duplicate_outcomes = tuple(
             dict(outcome) for outcome in duplicate_outcomes if isinstance(outcome, dict)
         )
+        normalized_failure_details = tuple(
+            {"source": str(detail.get("source") or "未命名文件"),
+             "reason": str(detail.get("reason") or "文件处理失败。请确认原件可用后重试。")}
+            for detail in (local_failure_details or ()) if isinstance(detail, dict)
+        ) if source == "local" else ()
         # review_invoice_ids defaults to new_invoice_ids when not provided.
         if review_invoice_ids is None:
             normalized_review_ids = normalized_new_ids
@@ -3944,6 +4117,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 existing.new_invoice_ids = normalized_new_ids
                 existing.review_invoice_ids = normalized_review_ids
                 existing.duplicate_outcomes = normalized_duplicate_outcomes
+                existing.local_failure_details = normalized_failure_details
                 self._import_activities.remove(existing)
                 self._import_activities.insert(0, existing)
                 return existing
@@ -3961,6 +4135,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             new_invoice_ids=normalized_new_ids,
             review_invoice_ids=normalized_review_ids,
             duplicate_outcomes=normalized_duplicate_outcomes,
+            local_failure_details=normalized_failure_details,
         )
         self._import_activities.insert(0, activity)
         del self._import_activities[10:]
@@ -4065,6 +4240,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     f"查看重复项（{duplicate_count}）" if duplicate_count else "查看重复项"
                 )
                 self.btn_import_recent_duplicates.setVisible(duplicate_count > 0)
+            if hasattr(self, "btn_import_recent_failures"):
+                latest = activities[0] if activities else None
+                failure_count = len(latest.local_failure_details) if latest is not None and latest.source == "local" else 0
+                self.btn_import_recent_failures.setText(
+                    f"查看失败明细（{failure_count}）" if failure_count else "查看失败明细"
+                )
+                self.btn_import_recent_failures.setVisible(failure_count > 0)
 
         if performance_trace is not None:
             performance_trace.mark("activity_state")
@@ -4072,27 +4254,31 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if hasattr(self, "mail_checklist_layout"):
             while self.mail_checklist_layout.count():
                 child = self.mail_checklist_layout.takeAt(0)
-                stale = child.widget()
-                if stale:
+                widget = child.widget()
+                if widget is not None:
                     # Hide and detach synchronously: deleteLater alone lets
                     # the old row keep painting at its previous geometry
                     # under the rebuilt list (same fix as ActivityTimeline).
-                    stale.hide()
-                    stale.setParent(None)
-                    stale.deleteLater()
+                    widget.hide()
+                    widget.setParent(None)
+                    widget.deleteLater()
 
             cfg = getattr(self, "config", None) or load_config_safe()
             accounts = get_email_accounts(cfg)
             self.mail_account_checkboxes = []
 
             if not accounts:
-                lbl_empty = QLabel("暂无已启用邮箱账号。点击“更多 → 管理邮箱”完成配置。")
+                empty_row = QWidget()
+                empty_layout = QHBoxLayout(empty_row)
+                empty_layout.setContentsMargins(8, 4, 8, 4)
+                lbl_empty = QLabel("暂无已启用的邮箱账户")
+                lbl_empty.setProperty("role", "caption")
                 lbl_empty.setWordWrap(True)
-                lbl_empty.setStyleSheet("color: #667085; font-size: 12px;")
-                self.mail_checklist_layout.addWidget(lbl_empty)
-                configure_mail = make_button("添加邮箱", variant="primary")
+                empty_layout.addWidget(lbl_empty, 1)
+                configure_mail = make_button("添加邮箱", variant="secondary")
                 configure_mail.clicked.connect(lambda: self._switch_main_page("settings", sub_tab=1))
-                self.mail_checklist_layout.addWidget(configure_mail)
+                empty_layout.addWidget(configure_mail)
+                self.mail_checklist_layout.addWidget(empty_row)
             else:
                 for acc in accounts:
                     row_widget = QWidget()
@@ -4106,11 +4292,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     months = int((acc.get("search") or {}).get("months_back", 3))
                     is_default = bool(acc.get("is_default") or acc.get("default"))
 
-                    chk = QCheckBox(f"{display_name} ({masked_addr})")
+                    chk = ElidedCheckBox(f"{display_name} ({masked_addr})")
                     chk.setChecked(is_default)
                     chk.setProperty("account_key", acc.get("mailbox_key") or acc.get("address"))
                     chk.setProperty("is_default", is_default)
-                    row_layout.addWidget(chk)
+                    row_layout.addWidget(chk, 1)
 
                     if is_default:
                         row_layout.addWidget(make_badge("默认扫描账号", variant="primary"))
@@ -4122,12 +4308,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     self.mail_checklist_layout.addWidget(row_widget)
                     self.mail_account_checkboxes.append(chk)
 
-            # Keep the scroll viewport at least as tall as its content
-            # (up to the 140px cap) so rows are never squeezed.
-            scroll = getattr(self, "import_mail_accounts_scroll", None)
-            if scroll is not None:
-                content_h = self.mail_accounts_checklist.minimumSize().height()
-                scroll.setMinimumHeight(max(88, min(140, content_h)))
+            # A scroll area has no useful minimum height before rows exist.
+            # Bound the viewport to its real content instead of letting the
+            # surrounding Maximum-sized task card collapse it to 16 px.
+            self.mail_checklist_layout.activate()
+            content_height = self.mail_checklist_layout.sizeHint().height()
+            self.import_mail_accounts_scroll.setFixedHeight(max(56, min(140, content_height)))
 
         if hasattr(self, "lbl_mail_scan_summary"):
             last_scan_summary = getattr(self, "_last_scan_summary", {}) if hasattr(self, "_last_scan_summary") else {}
@@ -4239,6 +4425,22 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         detail_text = "\n\n".join(sections)
         DuplicateOutcomesDialog(self, detail_text, len(outcomes)).exec()
 
+    def _show_local_import_failures(self, _checked: bool = False) -> None:
+        latest = self._import_activities[0] if self._import_activities else None
+        details = latest.local_failure_details if latest is not None and latest.source == "local" else ()
+        if not details:
+            return
+        sections = []
+        for index, detail in enumerate(details, start=1):
+            # Preserve literal file names, including visible escapes for line breaks.
+            source = detail["source"].replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+            sections.append(f"失败文件 {index}\n来源：{source}\n{detail['reason']}")
+        dialog = LocalImportFailuresDialog(self, "\n\n".join(sections), len(details))
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
     @staticmethod
     def _format_scan_result_for_people(summary: dict) -> str:
         """Turn internal scan counters into one product-facing summary line."""
@@ -4260,13 +4462,15 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
     def _refresh_export_page(self) -> None:
         self._export_material_snapshot = {}
+        self._export_duplicate_snapshot = None
         try:
             self._refresh_export_page_snapshot()
         finally:
             self._export_material_snapshot = None
+            self._export_duplicate_snapshot = None
 
     def _refresh_export_page_snapshot(self) -> None:
-        if not hasattr(self, "export_group_list"):
+        if not hasattr(self, "export_group_list") or not getattr(self.db, "is_open", False):
             return
         if self._defer_page_refresh("export"):
             self.export_dirty = True
@@ -4277,6 +4481,17 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             claims = self.db.list_claim_groups()
         except Exception as exc:
             _log.debug("Failed to refresh export page: %s", exc)
+        from ..claim_export import export_preflight_blockers
+        self._export_duplicate_snapshot = self.db.duplicate_review_snapshot()
+        page_rows = {claim["id"]: self.db.get_claim_invoices(claim["id"]) for claim in claims}
+        all_rows = [row for rows in page_rows.values() for row in rows]
+        inspected = self._page_materials(all_rows, "export", defer=True)
+        if inspected is None:
+            self._set_export_preflight_pending()
+            return
+        materials = {int(row["id"]): value for row, value in zip(all_rows, inspected)}
+        for claim_id, rows in page_rows.items():
+            self._export_material_snapshot[claim_id] = (rows, materials)
         current_claim_id = self.export_group_list.currentItem().data(Qt.UserRole) if self.export_group_list.currentItem() else None
         self.export_group_list.blockSignals(True)
         self.export_group_list.clear()
@@ -4298,8 +4513,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 + int(stats.get("invalid_amount", 0) or 0)
                 + int(stats.get("missing_extra", 0) or 0)
                 + int(stats.get("unavailable_extra", 0) or 0)
+                + int(stats.get("business_blocker_count", len(stats.get("business_blockers", ()))))
             )
-            invoices = self.db.get_claim_invoices(claim.get("id"))
+            invoices = page_rows[claim["id"]]
             count, total, _has_missing = amount_total(invoices)
             displayed_missing = (
                 int(stats.get("missing_attachment", 0) or 0)
@@ -4307,19 +4523,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 + int(stats.get("invalid_amount", 0) or 0)
                 + int(stats.get("missing_extra", 0) or 0)
                 + int(stats.get("unavailable_extra", 0) or 0)
+                + int(stats.get("business_blocker_count", len(stats.get("business_blockers", ()))))
             )
-            approved_blockers = (
-                int(approved_stats.get("missing_attachment", 0) or 0)
-                + int(approved_stats.get("missing_amount", 0) or 0)
-                + int(approved_stats.get("invalid_amount", 0) or 0)
-                + int(approved_stats.get("missing_extra", 0) or 0)
-                + int(approved_stats.get("unavailable_extra", 0) or 0)
-            )
-            ready = int(approved_stats.get(APPROVED, 0) or 0) > 0 and approved_blockers == 0
+            ready = int(approved_stats.get(APPROVED, 0) or 0) > 0 and not export_preflight_blockers(approved_stats)
             if int(stats.get("invalid_amount", 0) or 0):
                 subtitle = f"{count} 张发票 · 金额待修复"
             else:
-                subtitle = f"{count} 张发票 · ¥{Decimal(str(total)).quantize(Decimal('0.00'))}"
+                subtitle = f"{count} 张发票 · {currency_total(financial_rows(invoices))}"
             meta = f"完整性缺口 {displayed_missing}"
             claim_status = str(claim.get("status") or "draft")
             badge = {
@@ -4349,8 +4559,6 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             # A worker's first step is creating a claim, not picking invoices:
             # hide claim-dependent actions and promote the only valid action.
             for attr in (
-                "btn_edit_claim_reason",
-                "btn_export_filename",
                 "btn_export_choose_invoices",
                 "btn_mark_claim_reimbursed",
             ):
@@ -4387,8 +4595,6 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.export_invoices_card.setVisible(True)
         self.export_integrity_card.setVisible(True)
         for attr in (
-            "btn_edit_claim_reason",
-            "btn_export_filename",
             "btn_export_choose_invoices",
             "btn_mark_claim_reimbursed",
         ):
@@ -4452,6 +4658,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         db = InvoiceDB(target_path)
         db.set_buyer_warning_checker(lambda inv: bool(self._buyer_warning(inv)))
         self.db = db
+        # Relation IDs can be reused by a restored backup. Undo belongs to
+        # this connection's assignment, never to a later restored database.
+        self._claim_assignment_undo = None
+        self._quick_claim_target_id = None
+        if hasattr(self, "claim_assignment_feedback"):
+            self.claim_assignment_feedback.hide()
         return db
 
     @staticmethod
@@ -4818,6 +5030,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         current_key = getattr(self, "_settings_mailbox_current_key", "")
         self.settings_mailbox_list.blockSignals(True)
+        for index in range(self.settings_mailbox_list.count()):
+            widget = self.settings_mailbox_list.itemWidget(self.settings_mailbox_list.item(index))
+            if widget is not None:
+                widget.hide()
         self.settings_mailbox_list.clear()
         for account in accounts:
             label = str(account.get("name") or account.get("address") or "未命名邮箱").strip()
@@ -5142,8 +5358,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.settings_ai_profile_list.add_entity_row(
                 title=str(profile.get("name") or f"{provider} · {model}").strip(),
                 subtitle=f"{provider} · {model}",
-                status_badge="已启用" if profile.get("enabled") else "未启用",
-                meta=key_source,
+                status_badge=ai_status(bool(profile.get("enabled")), key_source, is_provider_session_paused(provider))[0],
+                meta=ai_key_source_text(key_source),
                 user_data=profile.get("profile_id", ""),
             )
         self.settings_ai_profile_list.blockSignals(False)
@@ -5157,6 +5373,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if hasattr(self, "settings_ai_empty_state"):
             self.settings_ai_empty_state.setVisible(self.settings_ai_profile_list.count() == 0)
         if self.settings_ai_profile_list.count() == 0:
+            self._settings_ai_state = {}
             self.settings_ai_detail_panel.setVisible(False)
             self.btn_settings_ai_edit.setVisible(True)
             self.btn_settings_ai_edit.setProperty("variant", "primary")
@@ -5211,19 +5428,30 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         profile = profiles[row]
         self._settings_ai_current_profile_id = profile.get("profile_id", "")
         from ..credentials import get_ai_api_key_source
-        from ..ai_classifier import is_provider_session_paused
+        from ..ai_classifier import is_provider_session_paused, provider_session_pause_reason
 
         provider = str(profile.get("provider") or "—")
         model = str(profile.get("model") or "—")
         key_source = get_ai_api_key_source(profile.get("provider", ""), profile.get("profile_id", ""))
-        self.lbl_settings_ai_key_status.setText(f"API Key 状态：{key_source}")
-        self.lbl_settings_ai_validation_status.setText("已配置，尚未重新校验")
+        self.lbl_settings_ai_key_status.setText(ai_key_source_text(key_source))
+        self.lbl_settings_ai_validation_status.setText("尚未校验本地配置" if key_source == "missing" else "已保存配置，尚未校验")
         paused = is_provider_session_paused(profile.get("provider", ""))
+        pause_reason = provider_session_pause_reason(provider)
+        self._settings_ai_state = {
+            "enabled": bool(profile.get("enabled", False)),
+            "key_source": key_source,
+            "paused": paused,
+            "pause_reason": pause_reason,
+        }
         self.lbl_settings_ai_provider.setText(provider)
         self.lbl_settings_ai_model.setText(model)
         self.lbl_settings_ai_enabled.setText("已启用" if profile.get("enabled", False) else "未启用")
-        self.lbl_settings_ai_session_state.setText("已暂停" if paused else "正常")
-        self.lbl_settings_ai_failure_status.setText(f"失败状态：{'401 / 403 后本会话已暂停' if paused else '当前会话可用'}")
+        self.lbl_settings_ai_session_state.setText("已暂停" if paused else "未暂停")
+        self.lbl_settings_ai_failure_status.setText(
+            "认证失败（401 / 403），本会话已暂停；请更新 Key 后恢复。" if paused and pause_reason == "auth"
+            else "当前会话已手动暂停。" if paused else ""
+        )
+        render_ai_state(self)
 
     def _current_settings_ai_profile(self) -> dict | None:
         profile_id = getattr(self, "_settings_ai_current_profile_id", "")
@@ -5400,13 +5628,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         content_row = QHBoxLayout()
         content_row.setContentsMargins(0, 0, 0, 0)
         content_row.setSpacing(0)
-        # Side gutters keep the dashboard centered, while the content host
-        # receives most of the available width. Giving the host zero stretch
-        # leaves it near its sizeHint even on a maximized window, which in turn
-        # forces the responsive task cards into a permanent single column.
-        content_row.addStretch(1)
-        content_row.addWidget(self.overview_content_host, 8)
-        content_row.addStretch(1)
+        # Fill the page gutters; center only after the host reaches its cap.
+        content_row.addStretch(0)
+        content_row.addWidget(self.overview_content_host, 1)
+        content_row.addStretch(0)
         outer_layout.addLayout(content_row, 0)
         outer_layout.addStretch(1)
 
@@ -5428,12 +5653,20 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.overview_value_labels[stat_key] = card
         layout.addWidget(self.overview_summary_strip)
 
+        # Preserve the per-currency monthly total outside the compact KPI strip.
+        # Excludes proof materials and never combines different currencies.
+        self.lbl_overview_month_total = QLabel("本月 —")
+        self.lbl_overview_month_total.setAccessibleName("本月发票金额")
+        self.lbl_overview_month_total.setProperty("role", "caption")
+        self.lbl_overview_month_total.setWordWrap(True)
+        layout.addWidget(self.lbl_overview_month_total)
+
         body_frame = QFrame()
         body_layout = QHBoxLayout(body_frame)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(12)
 
-        left_card = SectionCard("下一步", eyebrow="今天最重要", hint="优先处理新导入和待审核发票。")
+        left_card = SectionCard("下一步", hint="优先处理新导入和待审核发票。")
         lc_layout = left_card.body_layout
         self.lbl_overview_recent_imports = QLabel("继续审核待处理发票。")
         self.lbl_overview_recent_imports.setStyleSheet("color: #667085; font-size: 12px;")
@@ -5492,9 +5725,19 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         shell.setAlignment(Qt.AlignTop)
         shell.setAlignment(Qt.AlignLeft | Qt.AlignTop)
 
-        self.import_source_card = SectionCard("来源选择", hint="选择这次导入的来源。")
+        self.import_source_card = SectionCard("", hint="选择这次导入的来源。")
+        self.import_source_card.setObjectName("ImportSourceSelector")
+        self.import_source_card.setAccessibleName("导入来源")
+        self.import_source_card._layout.setContentsMargins(0, 0, 0, 0)
+        self.import_source_card._layout.setSpacing(8)
+        self.import_source_card.body.setObjectName("ImportSourceSegment")
+        self.import_source_card.body.setMaximumWidth(480)
+        self.import_source_card._layout.removeWidget(self.import_source_card.body)
+        self.import_source_card._layout.insertWidget(0, self.import_source_card.body)
         self.import_source_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         source_layout = self.import_source_card.body_layout
+        source_layout.setContentsMargins(3, 3, 3, 3)
+        source_layout.setSpacing(4)
         self.import_source_cards = {
             "mail": SelectableSourceCard("mail", "邮箱", "扫描已配置的发票邮箱。"),
             "local": SelectableSourceCard("local", "本地文件", "导入 PDF、OFD、图片或压缩包。"),
@@ -5502,7 +5745,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         }
         for source_card in self.import_source_cards.values():
             source_card.lbl_description.hide()
-            source_card.setMinimumHeight(48)
+            source_card.setFixedHeight(32)
+            source_card.layout().setContentsMargins(10, 3, 10, 3)
             source_card.clicked.connect(self._select_import_source)
             source_layout.addWidget(source_card)
         self._selected_import_source = "mail"
@@ -5514,19 +5758,25 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.import_mail_accounts_card.lbl_title.setText("邮箱扫描")
         self.import_mail_accounts_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.mail_accounts_checklist = QWidget()
+        self.mail_accounts_checklist.setProperty("surfaceRole", "content")
+        self.mail_accounts_checklist.setAttribute(Qt.WA_StyledBackground, True)
         self.mail_checklist_layout = QVBoxLayout(self.mail_accounts_checklist)
         self.mail_checklist_layout.setContentsMargins(4, 4, 4, 4)
         self.mail_checklist_layout.setSpacing(6)
 
         scroll_accounts = QScrollArea()
+        scroll_accounts.setObjectName("ImportAccountsScroll")
+        scroll_accounts.viewport().setProperty("surfaceRole", "content")
+        scroll_accounts.viewport().setAttribute(Qt.WA_StyledBackground, True)
         scroll_accounts.setWidgetResizable(True)
         scroll_accounts.setFrameShape(QFrame.NoFrame)
         scroll_accounts.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll_accounts.setMaximumHeight(140)
         # The scroll area's sizeHint chain collapses to scrollbar height
         # (16px) in the section card, squeezing the checklist contents.
-        # _refresh_imports_page raises this minimum to the actual content
-        # height (capped at the 140px maximum) after every rebuild.
+        # _refresh_imports_page then fixes the height to the actual content
+        # height (56..140px) after every rebuild; this minimum only guards
+        # the first paint before that first refresh.
         scroll_accounts.setMinimumHeight(88)
         self.import_mail_accounts_scroll = scroll_accounts
         scroll_accounts.setWidget(self.mail_accounts_checklist)
@@ -5592,10 +5842,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.import_mail_accounts_card.body_layout.addWidget(self.import_mail_command_bar)
         self.import_mail_accounts_card.body_layout.addWidget(self.lbl_import_scan_status)
 
-        self.import_local_task_card = SectionCard(
-            "本地导入",
-            hint="选择文件或文件夹，或将支持的本地文件拖入窗口。",
-        )
+        self.import_local_task_card = SectionCard("本地导入")
         self.import_local_task_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.import_local_task_card._layout.setAlignment(Qt.AlignTop)
         self.import_local_task_card.body_layout.setAlignment(Qt.AlignTop)
@@ -5606,25 +5853,37 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.import_local_processing = CompactFieldRow("处理", "自动识别、自动去重，冲突项进入待审核")
         self.import_local_task_card.body_layout.addWidget(self.import_local_types)
         self.import_local_task_card.body_layout.addWidget(self.import_local_processing)
-        self.import_local_drop_hint = QLabel("也可将 PDF、OFD、XML、图片或 ZIP 文件拖入窗口。")
+        self.import_local_drop_hint = QLabel("将票据拖到这里")
         self.import_local_drop_hint.setObjectName("LocalImportDropHint")
-        self.import_local_drop_hint.setWordWrap(True)
-        self.import_local_drop_hint.setProperty("class", "FieldHint")
-        self.import_local_task_card.body_layout.addWidget(self.import_local_drop_hint)
+        self.import_local_drop_hint.setProperty("class", "PageTitle")
+        self.import_local_drop_hint.setAlignment(Qt.AlignCenter)
+        drop_zone = QFrame()
+        drop_zone.setObjectName("LocalImportDropZone")
+        drop_zone.setMinimumHeight(132)
+        drop_layout = QVBoxLayout(drop_zone)
+        drop_layout.setContentsMargins(12, 8, 12, 8)
+        drop_layout.addStretch(1)
+        drop_icon = QLabel()
+        drop_icon.setPixmap(IconProvider.icon("brand").pixmap(18, 18))
+        drop_layout.addWidget(drop_icon, 0, Qt.AlignHCenter)
+        drop_layout.addWidget(self.import_local_drop_hint)
         self.btn_import_local_task = make_button("选择文件夹", variant="primary")
         self.btn_import_local_task.clicked.connect(self._import_local_clicked)
         # Single-file picking is the common case (one PDF in Downloads);
         # previously it required drag-and-drop because the only button
-        # opened a folder. Both actions share one row to keep card height.
+        # opened a folder. Both actions share the drop-zone button row.
         self.btn_import_local_files = make_button("选择文件", variant="secondary")
         self.btn_import_local_files.clicked.connect(self._import_local_files_clicked)
-        local_action_row = QHBoxLayout()
-        local_action_row.setContentsMargins(0, 0, 0, 0)
-        local_action_row.setSpacing(8)
-        local_action_row.addWidget(self.btn_import_local_task)
-        local_action_row.addWidget(self.btn_import_local_files)
-        local_action_row.addStretch(1)
-        self.import_local_task_card.body_layout.addLayout(local_action_row)
+        drop_button_row = QHBoxLayout()
+        drop_button_row.setContentsMargins(0, 0, 0, 0)
+        drop_button_row.setSpacing(8)
+        drop_button_row.addStretch(1)
+        drop_button_row.addWidget(self.btn_import_local_task)
+        drop_button_row.addWidget(self.btn_import_local_files)
+        drop_button_row.addStretch(1)
+        drop_layout.addLayout(drop_button_row)
+        drop_layout.addStretch(1)
+        self.import_local_task_card.body_layout.insertWidget(0, drop_zone)
 
         self.import_mobile_task_card = SectionCard(
             "手机扫码",
@@ -5677,6 +5936,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_import_recent_duplicates.clicked.connect(self._show_duplicate_outcomes)
         self.btn_import_recent_duplicates.hide()
         self.import_recent_content_layout.addWidget(self.btn_import_recent_duplicates)
+        self.btn_import_recent_failures = make_button("查看失败明细", variant="secondary")
+        self.btn_import_recent_failures.setObjectName("btn_import_recent_failures")
+        self.btn_import_recent_failures.clicked.connect(self._show_local_import_failures)
+        self.btn_import_recent_failures.hide()
+        self.import_recent_content_layout.addWidget(self.btn_import_recent_failures)
         self.import_recent_state_stack.set_content(self.import_recent_content)
         self.import_mail_recent_card.body_layout.addWidget(self.import_recent_state_stack)
 
@@ -5695,11 +5959,15 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         shell.setAlignment(self.import_main_row, Qt.AlignTop)
 
         self.imports_workspace_host = QWidget()
+        self.imports_workspace_host.setProperty("surfaceRole", "page")
+        self.imports_workspace_host.setAttribute(Qt.WA_StyledBackground, True)
         self.imports_workspace_host.setMaximumWidth(1440)
         self.imports_workspace_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.imports_workspace_host.setLayout(shell)
         workspace_scroll = QScrollArea(page)
         workspace_scroll.setObjectName("ImportsWorkspaceScroll")
+        workspace_scroll.viewport().setProperty("surfaceRole", "page")
+        workspace_scroll.viewport().setAttribute(Qt.WA_StyledBackground, True)
         workspace_scroll.setFrameShape(QFrame.NoFrame)
         workspace_scroll.setWidgetResizable(True)
         workspace_scroll.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
@@ -5749,14 +6017,20 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         shell.setSpacing(12)
         shell.setAlignment(Qt.AlignTop)
 
-        self.export_group_card = SectionCard("报销组", hint="左侧按组查看发票数、金额和完整性缺口；检查会随选择更新。")
+        self.export_group_card = SectionCard("报销组", hint="选择本次报销，查看组内发票和待处理项。")
         self.export_group_card.setFixedWidth(300)
         self.export_group_card.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Maximum)
         self.btn_export_create_group = make_button("新建报销组", variant="primary")
         self.btn_export_create_group.clicked.connect(self._create_export_claim)
+        # Compatibility references only; the visible commands belong to the
+        # More menu. Keep them owned and explicitly hidden, not top-level.
         self.btn_edit_claim_reason = make_button("编辑报销信息", variant="secondary")
+        self.btn_edit_claim_reason.setParent(self.export_group_card)
+        self.btn_edit_claim_reason.hide()
         self.btn_edit_claim_reason.clicked.connect(self._edit_claim_reason)
         self.btn_export_filename = make_button("导出文件名模板", variant="secondary")
+        self.btn_export_filename.setParent(self.export_group_card)
+        self.btn_export_filename.hide()
         self.btn_export_filename.clicked.connect(self._configure_export_filename)
         self.export_group_more = MoreMenuButton(parent=self.export_group_card)
         self.export_group_more.setToolTip("更多报销组操作")
@@ -5776,7 +6050,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         )
         self.export_empty_state.setVisible(False)
         self.export_group_card.body_layout.addWidget(self.export_empty_state)
-        self.btn_export_choose_invoices = make_button("去选择发票", variant="primary")
+        self.btn_export_choose_invoices = make_button("去选择发票", variant="secondary")
         self.btn_export_choose_invoices.clicked.connect(self._choose_claim_invoices)
         self.export_group_card.body_layout.addWidget(self.btn_export_choose_invoices)
         self.btn_mark_claim_reimbursed = make_button("标记本次导出已报销", variant="secondary")
@@ -5792,10 +6066,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.export_group_card.body_layout.addWidget(self.lbl_export_scope_hint)
         shell.addWidget(self.export_group_card, 0)
 
-        self.export_invoices_card = SectionCard("组内发票", hint="这里仅展示当前报销组内的发票队列，方便先看缺口再导出。双击条目打开对应发票，悬停查看完整内容。")
+        self.export_invoices_card = SectionCard("组内发票", hint="双击记录可回到审核页核对原件，悬停查看完整内容。")
         self.export_invoices_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.export_invoice_list = EntityList()
-        self.export_invoice_list.itemDoubleClicked.connect(self._open_export_invoice)
+        self.export_invoice_list.setProperty("listRole", "invoices")
+        self.export_invoice_list.itemActivated.connect(self._open_export_invoice)
         self.export_invoices_card.body_layout.addWidget(self.export_invoice_list, 1)
         self.lbl_export_invoice_meta = QLabel("当前未选择报销组。")
         self.lbl_export_invoice_meta.setWordWrap(True)
@@ -5803,7 +6078,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.export_invoices_card.body_layout.addWidget(self.lbl_export_invoice_meta)
         shell.addWidget(self.export_invoices_card, 1)
 
-        self.export_integrity_card = SectionCard("完整性检查与导出", hint="检查不通过时禁用导出；业务导出逻辑保持不变。")
+        self.export_integrity_card = SectionCard("完整性检查与导出", hint="确认导出范围，处理检查项后即可生成报销包。")
         self.export_integrity_card.setMinimumWidth(360)
         self.export_integrity_card.setMaximumWidth(400)
         self.export_integrity_card.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Maximum)
@@ -5824,8 +6099,29 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.export_check_missing_extra = ChecklistRow("缺补充材料（所选范围）", "—")
         self.export_check_unavailable_extra = ChecklistRow("材料不可用（所选范围）", "—")
         self.export_check_dir = ChecklistRow("导出目录", "未设置")
+        self.export_fix_buttons = {}
+        for key, row in (
+            ("pending", self.export_check_pending), ("missing_attachment", self.export_check_missing_attach),
+            ("missing_amount", self.export_check_missing_amount), ("invalid_amount", self.export_check_invalid_amount),
+            ("missing_extra", self.export_check_missing_extra), ("unavailable_extra", self.export_check_unavailable_extra),
+        ):
+            button = make_button("处理 0 张", variant="ghost", min_width=60)
+            button.setParent(row)
+            button.clicked.connect(lambda _checked=False, issue=key: self._open_export_issue(issue))
+            button.hide()
+            row.layout().addWidget(button)
+            self.export_fix_buttons[key] = button
         self.export_integrity_card.body_layout.addWidget(self.export_check_approved)
         self.export_integrity_card.body_layout.addWidget(self.export_check_pending)
+        self._export_check_results = {}
+        self.btn_export_passed_checks = QToolButton()
+        self.btn_export_passed_checks.setObjectName("ExportPassedChecks")
+        self.btn_export_passed_checks.setCheckable(True)
+        self.btn_export_passed_checks.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.btn_export_passed_checks.setAccessibleName("展开已通过的完整性检查")
+        self.btn_export_passed_checks.setMinimumHeight(28)
+        self.btn_export_passed_checks.toggled.connect(self._sync_export_check_visibility)
+        self.export_integrity_card.body_layout.addWidget(self.btn_export_passed_checks)
         self.export_integrity_card.body_layout.addWidget(self.export_check_missing_attach)
         self.export_integrity_card.body_layout.addWidget(self.export_check_missing_amount)
         self.export_integrity_card.body_layout.addWidget(self.export_check_invalid_amount)
@@ -5841,8 +6137,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         self.lbl_export_action_hint = QLabel("未选报销组或检查未通过时，导出会保持禁用。")
         self.lbl_export_action_hint.setWordWrap(True)
-        self.lbl_export_action_hint.setStyleSheet("color: #475467; font-size: 12px;")
+        self.lbl_export_action_hint.setObjectName("ExportScopeFeedback")
         self.export_integrity_card.body_layout.addWidget(self.lbl_export_action_hint)
+        self.btn_export_business_issues = make_button("处理财税或重复问题", variant="secondary")
+        self.btn_export_business_issues.clicked.connect(lambda: self._open_export_issue("business"))
+        self.btn_export_business_issues.hide()
+        self.export_integrity_card.body_layout.addWidget(self.btn_export_business_issues)
         self.btn_run_export_page = make_button("导出已通过发票", variant="primary", min_width=120)
         self.btn_run_export_page.clicked.connect(self._export_claim_package)
         self.export_integrity_card.body_layout.addWidget(self.btn_run_export_page)
@@ -5894,7 +6194,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         self.settings_header = PageHeader(
             "系统设置",
-            "邮箱、AI、备份、安全与运行诊断集中在这里。",
+            "按分类管理邮箱、开票资料与高级选项。",
         )
         layout.addWidget(self.settings_header)
 
@@ -6270,8 +6570,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.lbl_settings_ai_failure_status.setWordWrap(True)
         self.lbl_settings_ai_failure_status.setStyleSheet("color: #667085; font-size: 12px;")
         self.settings_ai_empty_state = EmptyStateCard(
-            "还没有 AI Profile",
-            "配置 Provider 后即可查看 AI 提取与分类状态。",
+            "尚未配置 AI 服务",
+            "添加 AI 服务后，可查看提取与分类状态。",
         )
         self.settings_ai_empty_state.setVisible(False)
         ai_editor_layout.addWidget(self.lbl_settings_ai_failure_status)
@@ -6489,7 +6789,60 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if hasattr(self, "txt_log") and self.txt_log is not None:
             self.txt_log.clear()
 
+    def _set_export_preflight_pending(self) -> None:
+        self._export_issue_ids = {}
+        self._sync_export_issue_buttons()
+        self._export_check_results = {}
+        self._sync_export_check_visibility()
+        for row in (self.export_check_missing_attach, self.export_check_missing_amount,
+                    self.export_check_invalid_amount, self.export_check_missing_extra,
+                    self.export_check_unavailable_extra):
+            row.set_value("检查中…", None)
+        self.export_summary_strip.set_metric("ready", "检查中…")
+        self.lbl_export_action_hint.setText("正在后台检查报销组原件和材料…")
+        self.btn_run_export_page.setEnabled(False)
+        self.btn_mark_claim_reimbursed.setEnabled(False)
+
+    def _sync_export_check_visibility(self, _checked=False) -> None:
+        """Collapse only confirmed successes; blockers and unknowns stay visible."""
+        button = getattr(self, "btn_export_passed_checks", None)
+        if button is None:
+            return
+        results = getattr(self, "_export_check_results", {})
+        passed_count = sum(results.values())
+        expanded = button.isChecked()
+        button.setVisible(passed_count > 0)
+        button.setText(f"{'收起' if expanded else '展开'}已通过的检查（{passed_count} 项）")
+        button.setAccessibleName(button.text())
+        for row in (self.export_check_missing_attach, self.export_check_missing_amount,
+                    self.export_check_invalid_amount, self.export_check_missing_extra,
+                    self.export_check_unavailable_extra):
+            row.setVisible(expanded or not results.get(row, False))
+
     def _sync_export_claim_selection(self) -> None:
+        self._export_check_results = {}
+        self._sync_export_check_visibility()
+        if getattr(self, "_export_material_snapshot", None) is not None:
+            self._sync_export_claim_selection_snapshot()
+            return
+        self._export_material_snapshot = {}
+        self._export_duplicate_snapshot = None
+        try:
+            current = self.export_group_list.currentItem() if hasattr(self, "export_group_list") else None
+            claim_id = current.data(Qt.UserRole) if current is not None else None
+            if claim_id is not None and getattr(self.db, "is_open", False):
+                rows = self.db.get_claim_invoices(claim_id)
+                inspected = self._page_materials(rows, "export", defer=True, refresh="selection")
+                if inspected is None:
+                    self._set_export_preflight_pending()
+                    return
+                self._export_material_snapshot[claim_id] = (rows, {int(row["id"]): value for row, value in zip(rows, inspected)})
+            self._sync_export_claim_selection_snapshot()
+        finally:
+            self._export_material_snapshot = None
+            self._export_duplicate_snapshot = None
+
+    def _sync_export_claim_selection_snapshot(self) -> None:
         if not hasattr(self, "export_group_list"):
             return
         if not getattr(self, "db", None) or not getattr(self.db, "is_open", False):
@@ -6497,6 +6850,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         current_item = self.export_group_list.currentItem()
         claim_id = current_item.data(Qt.UserRole) if current_item is not None else None
         if claim_id is None:
+            self._export_issue_ids = {}
+            self._sync_export_issue_buttons()
             self.export_summary_strip.set_metric("ready", "待检查")
             # Reset ChecklistRows to neutral
             if hasattr(self, "export_check_approved"):
@@ -6521,7 +6876,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             if hasattr(self, "btn_export_choose_invoices"):
                 self.btn_export_choose_invoices.setEnabled(False)
             return
-        if hasattr(self, "combo_claims"):
+        if hasattr(self, "combo_claims") and self._current_page_key() == "export":
             idx = self.combo_claims.findData(claim_id)
             if idx >= 0 and self.combo_claims.currentIndex() != idx:
                 self.combo_claims.setCurrentIndex(idx)
@@ -6531,54 +6886,119 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             claim_id, include_to_review=include_pending,
         )
         selected_stats = approved_stats
-        invoices = self.db.get_claim_invoices(claim_id)
+        snapshot = getattr(self, "_export_material_snapshot", None)
+        invoices = snapshot[claim_id][0] if snapshot is not None and claim_id in snapshot else self.db.get_claim_invoices(claim_id)
         claim = self.db.get_claim_group(claim_id) or {}
         claim_status = str(claim.get("status") or "draft")
+        selection_trace = self._performance_probe.begin("export_selection", item_count=len(invoices))
         if hasattr(self, "export_invoice_list"):
-            from ..claim_export import inspect_extra_material, inspect_original_attachment
+            from ..claim_export import inspect_extra_material, inspect_original_attachment, invoice_export_issues
+            from ..financial_validation import check_tax_balance
+            from ..tax_id_validation import check_tax_id
+            from ..reimbursement import normalize_tax_id, _norm_text, get_date_warning
+            from .selection_surfaces import INVOICE_ROW_ROLE
 
-            self.export_invoice_list.clear()
-            for inv in invoices:
+            old_ids = [self.export_invoice_list.item(i).data(Qt.UserRole) for i in range(self.export_invoice_list.count())]
+            if old_ids != [inv["id"] for inv in invoices]:
+                self.export_invoice_list.clear()
+            self._export_issue_ids = {key: [] for key in (*self.export_fix_buttons, "business")}
+            decisions = getattr(self, "_export_duplicate_snapshot", None) or self.db.duplicate_review_snapshot()
+            for row_index, inv in enumerate(invoices):
                 status = self._get_invoice_review_status_chinese(inv)
                 number = str(inv.get("invoice_number") or "无票号").strip()
                 seller = str(inv.get("seller_name") or "未知销售方").strip()
-                amount = self._format_table_amount(inv.get("total_amount") or "")
+                amount = format_currency_amount(inv.get("total_amount"), inv.get("currency"))
                 # Surface the per-invoice blocker next to the row so the worker
                 # can tell which record to fix instead of only seeing a count.
                 # Uses the same inspection helpers as the completeness checklist.
                 row_blockers = []
+                row_warnings = []
+                invoice_status = inv.get("review_status") or TO_REVIEW
+                in_scope = (invoice_status in ({APPROVED, TO_REVIEW} if include_pending else {APPROVED})) and not is_pending_evidence_invoice(inv)
+
                 snapshot = getattr(self, "_export_material_snapshot", None)
                 cached = snapshot.get(claim_id, ([], {}))[1].get(int(inv["id"])) if snapshot is not None else None
-                if not (cached["attachment_available"] if cached is not None else inspect_original_attachment(inv, RUNTIME_DIR)["available"]):
-                    row_blockers.append("缺原件")
-                amount_text = str(inv.get("total_amount") or "").strip()
-                if not amount_text:
-                    row_blockers.append("缺金额")
-                else:
-                    try:
-                        amount_value = Decimal(amount_text.replace(",", ""))
-                    except InvalidOperation:
-                        row_blockers.append("金额无效")
-                    else:
-                        if not amount_value.is_finite():
+                attachment_available = cached["attachment_available"] if cached is not None else inspect_original_attachment(inv, RUNTIME_DIR)["available"]
+                material = cached if cached is not None else inspect_extra_material(inv, RUNTIME_DIR)
+                issues = invoice_export_issues(inv, self.config, confirmed_duplicate=inv["id"] in decisions["duplicate"])
+
+                if in_scope:
+                    if not attachment_available:
+                        row_blockers.append("缺原件")
+                    for key, message in issues.items():
+                        if key == "tax_balance":
+                            balance = check_tax_balance(inv)
+                            row_blockers.append(balance.message if balance.message else "价税不平")
+                        elif key == "buyer_tax":
+                            actual_tax = normalize_tax_id(inv.get("buyer_tax_id"))
+                            if not actual_tax:
+                                row_blockers.append("购方税号待核对")
+                            else:
+                                row_blockers.append("税号与默认主体不符")
+                        elif key == "missing_amount":
+                            row_blockers.append("缺金额")
+                        elif key == "invalid_amount":
                             row_blockers.append("金额无效")
-                material = inspect_extra_material(inv, RUNTIME_DIR)
-                if material["missing_extra"]:
-                    row_blockers.append("缺补充材料")
-                elif material["unavailable_extra"]:
-                    row_blockers.append("材料不可用")
-                suffix = f"  注意 {'、'.join(row_blockers)}" if row_blockers else ""
-                row_text = f"{status} · {seller} · {amount} · {number}{suffix}"
-                self.export_invoice_list.addItem(row_text)
-                row_item = self.export_invoice_list.item(self.export_invoice_list.count() - 1)
-                row_item.setData(Qt.UserRole, inv["id"])
-                # Long seller names elide in the single-line row; the full
-                # text (including the amount/number the elision pushed out)
-                # stays available on hover.
-                row_item.setToolTip(row_text)
+                        elif key == "confirmed_duplicate":
+                            row_blockers.append("已确认重复")
+                        elif key == "tax_id":
+                            id_check = check_tax_id(inv.get("buyer_tax_id"), inv.get("buyer_tax_id_type", "unknown"))
+                            row_blockers.append(id_check.message if id_check.message else "税号无效")
+                        else:
+                            row_blockers.append(message.removeprefix("导出已阻断："))
+                    if material["missing_extra"]:
+                        row_blockers.append("缺补充材料")
+                    elif material["unavailable_extra"]:
+                        row_blockers.append("材料不可用")
+
+                    reimb_cfg = (self.config or {}).get("reimbursement", self.config or {})
+                    if reimb_cfg.get("strict_buyer_check", False):
+                        expected_buyer = str(reimb_cfg.get("buyer_name") or "").strip()
+                        actual_buyer = str(inv.get("buyer_name") or "").strip()
+                        if not actual_buyer:
+                            row_warnings.append("购买方抬头缺失")
+                        elif expected_buyer and _norm_text(actual_buyer) != _norm_text(expected_buyer):
+                            row_warnings.append("购买方抬头不符")
+                    d_warn = get_date_warning(inv)
+                    if d_warn:
+                        row_warnings.append(d_warn)
+
+                if not is_pending_evidence_invoice(inv):
+                    if invoice_status == TO_REVIEW:
+                        self._export_issue_ids["pending"].append(inv["id"])
+                    if in_scope:
+                        flags = {"missing_attachment": not attachment_available,
+                                 "missing_extra": material["missing_extra"],
+                                 "unavailable_extra": material["unavailable_extra"],
+                                 "missing_amount": "missing_amount" in issues,
+                                 "invalid_amount": "invalid_amount" in issues,
+                                 "business": bool(set(issues) - {"missing_amount", "invalid_amount"})}
+                        for key, problem in flags.items():
+                            if problem:
+                                self._export_issue_ids[key].append(inv["id"])
+
+                row_issues = row_blockers + row_warnings
+                suffix = f"  注意 {'、'.join(row_issues)}" if row_issues else ""
+                subtitle = f"需处理：{'、'.join(row_issues)} · {number}" if row_issues else number
+                text = f"{status} · {seller} · {amount} · {number}{suffix}"
+                if row_index >= self.export_invoice_list.count():
+                    self.export_invoice_list.addItem("")
+                item = self.export_invoice_list.item(row_index)
+                payload = {
+                    "title": seller, "subtitle": f"{status} · {subtitle}",
+                    "amount": amount, "attention": bool(row_issues),
+                }
+                if item.text() != text or item.data(INVOICE_ROW_ROLE) != payload:
+                    item.setText(text)
+                    item.setData(Qt.UserRole, inv["id"])
+                    item.setData(INVOICE_ROW_ROLE, payload)
+                    item.setToolTip(text)
             self.lbl_export_invoice_meta.setText(
                 f"当前报销组共 {len(invoices)} 张记录，其中已通过 {stats.get(APPROVED, 0)} 张，待处理 {stats.get(TO_REVIEW, 0)} 张。"
             )
+            self._sync_export_issue_buttons()
+            if selection_trace is not None:
+                selection_trace.mark("invoice_rows")
 
         approved_cnt = int(stats.get(APPROVED, 0) or 0)
         pending_cnt = int(stats.get(TO_REVIEW, 0) or 0)
@@ -6592,24 +7012,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         export_dir = getattr(self, "_export_dir", None) or resolve_export_directory(self.config)
         dir_ok = True
 
-        blockers = []
-        if int(approved_stats.get(APPROVED, 0) or 0) + (int(approved_stats.get(TO_REVIEW, 0) or 0) if include_pending else 0) <= 0:
+        from ..claim_export import export_preflight_blockers
+        blockers = export_preflight_blockers(selected_stats)
+        if int(selected_stats.get(APPROVED, 0) or 0) + (int(selected_stats.get(TO_REVIEW, 0) or 0) if include_pending else 0) <= 0:
             blockers.append("所选范围没有发票")
-        approved_missing_attach = int(approved_stats.get("missing_attachment", 0) or 0)
-        approved_missing_amount = int(approved_stats.get("missing_amount", 0) or 0)
-        approved_invalid_amount = int(approved_stats.get("invalid_amount", 0) or 0)
-        approved_missing_extra = int(approved_stats.get("missing_extra", 0) or 0)
-        approved_unavailable_extra = int(approved_stats.get("unavailable_extra", 0) or 0)
-        if approved_missing_attach > 0:
-            blockers.append(f"缺原件 {approved_missing_attach} 张")
-        if approved_missing_amount > 0:
-            blockers.append(f"缺金额 {approved_missing_amount} 张")
-        if approved_invalid_amount > 0:
-            blockers.append(f"金额无效 {approved_invalid_amount} 张")
-        if approved_missing_extra > 0:
-            blockers.append(f"缺补充材料 {approved_missing_extra} 张")
-        if approved_unavailable_extra > 0:
-            blockers.append(f"材料不可用 {approved_unavailable_extra} 张")
 
         is_ready = not blockers and dir_ok
 
@@ -6645,6 +7051,14 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.export_check_dir.set_value(
                 str(export_dir) if dir_ok else "未设置", ok=dir_ok
             )
+            self._export_check_results = {
+                self.export_check_missing_attach: missing_attach == 0,
+                self.export_check_missing_amount: missing_amount == 0,
+                self.export_check_invalid_amount: invalid_amount == 0,
+                self.export_check_missing_extra: missing_extra == 0,
+                self.export_check_unavailable_extra: unavailable_extra == 0,
+            }
+            self._sync_export_check_visibility()
 
         status_labels = {"draft": "待导出", "exported": "已导出 · 已锁定", "reimbursed": "已报销"}
         self.export_summary_strip.set_metric(
@@ -6653,18 +7067,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         )
         if hasattr(self, "lbl_export_action_hint"):
             if is_ready:
-                pending_scope_issues = (
-                    missing_attach
-                    + missing_amount
-                    + invalid_amount
-                    + missing_extra
-                    + unavailable_extra
-                    - approved_missing_attach
-                    - approved_missing_amount
-                    - approved_invalid_amount
-                    - approved_missing_extra
-                    - approved_unavailable_extra
-                )
+                pending_scope_issues = bool(export_preflight_blockers(stats)) and not include_pending
                 if pending_scope_issues > 0:
                     self.lbl_export_action_hint.setText(
                         "已通过发票可导出；若包含待处理发票，将按所选范围再次检查材料。"
@@ -6676,19 +7079,28 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     "阻塞：" + "；".join(blockers) if blockers else "请先设置导出目录。"
                 )
         self.btn_run_export_page.setText("导出已通过和待审核发票" if include_pending else "导出已通过发票")
-        self.btn_run_export_page.setEnabled(is_ready and claim_status != "reimbursed")
-        self.btn_mark_claim_reimbursed.setEnabled(claim_status == "exported")
+        exporting = self._data_operation_gate.owner == "报销组导出"
+        self.btn_run_export_page.setEnabled(is_ready and claim_status != "reimbursed" and not exporting)
+        feedback = self.lbl_export_action_hint
+        feedback.setProperty("exportBlocked", claim_status == "draft" and not is_ready)
+        feedback.style().unpolish(feedback)
+        feedback.style().polish(feedback)
+        duplicate_in_export = False
+        if claim_status == "exported" and decisions["duplicate"]:
+            runs = self.db.get_export_runs(int(claim_id))
+            if runs:
+                duplicate_in_export = bool(set(self.db.get_export_run_items(runs[0]["id"])) & decisions["duplicate"])
+        self.btn_mark_claim_reimbursed.setEnabled(claim_status == "exported" and not duplicate_in_export and not exporting)
         self.btn_edit_claim_reason.setEnabled(claim_status == "draft")
         self.btn_export_choose_invoices.setEnabled(claim_status == "draft")
         if claim_status == "reimbursed":
             self.lbl_export_action_hint.setText("该报销组已完成核销，组内记录保持锁定。")
         elif claim_status == "exported":
-            self.lbl_export_action_hint.setText("报销组已导出并锁定；收到报销款后，可标记本次导出已报销。")
-
-    def _open_review_from_empty_state(self) -> None:
-        """Open the pending-review queue from the first-use guide."""
-        self._switch_main_page("review")
-        self._change_filter(TO_REVIEW)
+            self.lbl_export_action_hint.setText(
+                "最新导出包含已确认重复票据，已暂停核销；请先核对原件与复核结论。" if duplicate_in_export else
+                "报销组已导出并锁定；收到报销款后，可标记本次导出已报销。")
+        if selection_trace is not None:
+            selection_trace.finish("checklist", item_count=len(invoices))
 
     def _mark_selected_claim_reimbursed(self) -> None:
         current_item = getattr(self, "export_group_list", None)
@@ -6746,6 +7158,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         idx = page_index_map.get(page_key, 1)
         if hasattr(self, "center_stack") and 0 <= idx < self.center_stack.count():
             self.center_stack.setCurrentIndex(idx)
+        if hasattr(self, "bottom_panel"):
+            self.bottom_panel.setVisible(page_key == "review")
         self._visited_page_keys.add(page_key)
         if page_trace is not None:
             page_trace.mark("page_state_update")
@@ -6820,18 +7234,28 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
 
 
+    def _focus_invoice_search(self) -> None:
+        self.txt_search.setFocus()
+        self.txt_search.selectAll()
+
     def _setup_workbench_shortcuts(self) -> None:
         self.workbench_shortcuts = {}
         self._register_shortcut(self, self.workbench_shortcuts, "Up", lambda: self._move_invoice_selection(-1))
         self._register_shortcut(self, self.workbench_shortcuts, "Down", lambda: self._move_invoice_selection(1))
         self._bind_review_shortcuts(self, self.workbench_shortcuts)
-        self._register_shortcut(self, self.workbench_shortcuts, "Ctrl+F", self.txt_search.setFocus, guarded=False)
+        self._register_shortcut(self, self.workbench_shortcuts, "Ctrl+F", self._focus_invoice_search, guarded=False)
         self._register_shortcut(self, self.workbench_shortcuts, "F11", self._toggle_preview_focus_mode, guarded=False)
         self._register_shortcut(self, self.workbench_shortcuts, "Ctrl+B", self._toggle_review_detail_panel)
         self._register_shortcut(self, self.workbench_shortcuts, "Ctrl+I", self._import_local_clicked, guarded=False)
         self._register_shortcut(self, self.workbench_shortcuts, "Ctrl+U", self._mobile_upload_clicked, guarded=False)
         self._register_shortcut(self, self.workbench_shortcuts, "Ctrl+M", self._scan_email_clicked, guarded=False)
         self._register_shortcut(self, self.workbench_shortcuts, "Ctrl+R", self._load_invoices, guarded=False)
+        for control in (
+            self.review_page.findChildren(QAbstractButton)
+            + self.review_page.findChildren(QTabBar)
+        ):
+            control.setProperty("reviewKeyControl", True)
+            control.installEventFilter(self)
 
 
     def _base_filter_label(self, status) -> str:
@@ -6882,14 +7306,15 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         dialog.setWindowTitle("操作日志 - Invoice Hub")
         dialog.resize(650, 450)
         layout = QVBoxLayout(dialog)
-        title = QLabel("系统运行与操作日志")
-        title.setFont(QFont("Segoe UI", 11, QFont.Bold))
-        layout.addWidget(title)
         txt = QTextEdit()
         txt.setReadOnly(True)
         txt.setFont(QFont("Consolas", 9))
         txt.setText(getattr(self.txt_log, "toPlainText", lambda: "日志就绪")() if hasattr(self, "txt_log") else "运行日志加载就绪。")
         layout.addWidget(txt)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close, parent=dialog)
+        buttons.rejected.connect(dialog.reject)
+        from .dialog_shell import apply_dialog_shell
+        apply_dialog_shell(dialog, layout, '运行与操作日志', '可滚动查看最近的运行记录。', buttons)
         dialog.exec()
 
     def _clear_search_clicked(self):
@@ -6957,9 +7382,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         return "正常"
 
     def _badge_spec_for_review_status(self, status: str) -> dict | None:
-        return REVIEW_STATUS_BADGES.get(status or TO_REVIEW)
+        return REVIEW_STATUS_BADGES.get(status) if status == ERROR else None
 
     def _badge_spec_for_data_status(self, status: str) -> dict | None:
+        if status == "正常":
+            return None
         return DATA_STATUS_BADGES.get(status)
 
     def _format_table_amount(self, amount_text: str) -> str:
@@ -6972,6 +7399,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             return text
 
     def _maybe_load_more_invoices(self, value: int):
+        if getattr(self, "_review_window_loading", False):
+            return
         if not hasattr(self, "table") or self.table is None:
             return
         scrollbar = self.table.verticalScrollBar()
@@ -6987,9 +7416,25 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             return
         shown = len(getattr(self, "invoices_list", []) or [])
         total = int(getattr(self, "_record_total_matching", shown) or shown)
-        if shown >= total:
+        if getattr(self, "_review_window_start", 0) + shown >= total:
             return
         self._load_next_invoice_page()
+
+    def _change_review_page(self, delta):
+        if not self._persist_invoice_note():
+            return
+        start = getattr(self, "_review_window_start", 0)
+        size = int(getattr(getattr(self, "review_paging", None), "page_size", 50) or 50)
+        target = max(0, start - size) if delta < 0 else start + len(self.invoices_list)
+        if target >= getattr(self, "_record_total_matching", 0):
+            return
+        self._column_filters_load_all = False
+        self._review_window_requested_offset = target
+        self._select_row_hint = size - 1 if delta < 0 else 0
+        try:
+            self._load_invoices(preserve_invoice_id=None)
+        finally:
+            self._review_window_requested_offset = None
 
     def _load_next_invoice_page(self):
         if getattr(self, "_is_loading_more_invoices", False):
@@ -6999,7 +7444,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         total = int(getattr(self, "_record_total_matching", shown) or shown)
         if hasattr(self, "lbl_record_count"):
             self.lbl_record_count.setText(f"已加载 {shown} / {total} 张，正在加载更多…")
-        QTimer.singleShot(100, self._append_next_invoice_batch)
+        generation = getattr(self, "_review_load_generation", 0)
+        QTimer.singleShot(100, lambda: self._append_review_page_if_current(generation))
+
+    def _append_review_page_if_current(self, generation):
+        if generation == getattr(self, "_review_load_generation", 0):
+            self._append_next_invoice_batch()
 
     def _append_next_invoice_batch(self):
         try:
@@ -7046,9 +7496,20 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if total_matching is not None:
             self._record_total_matching = max(0, int(total_matching))
         state = self._review_view_state(total_matching=total_matching, selected_count=selected_count)
+        start = getattr(self, "_review_window_start", 0)
+        for attr, enabled in (
+            ("btn_review_previous_page", start > 0),
+            ("btn_review_next_page", start + state.loaded_count < state.query_total),
+        ):
+            button = getattr(self, attr, None)
+            if button is not None:
+                button.setVisible(start > 0 or state.loaded_count < state.query_total)
+                button.setEnabled(enabled)
         if hasattr(self, "lbl_record_count"):
             if state.visible_count == 0 and (state.search_text or state.active_filter != "all"):
                 count_text = "当前筛选 0 张"
+            elif start and state.loaded_count:
+                count_text = f"第 {start + 1}–{start + state.loaded_count} / 共 {state.query_total} 张"
             elif state.loaded_count < state.query_total:
                 count_text = f"已加载 {state.loaded_count} / 共 {state.query_total} 张"
             else:
@@ -7209,6 +7670,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     "week": "本周",
                     "month": "本月",
                     "last_30_days": "最近 30 天",
+                    "last_3_months": "最近 3 个月",
                 }.get(spec["quick"], spec["quick"])
                 chips_to_add.append((f"费用日期: {quick_disp}", key))
 
@@ -7512,51 +7974,56 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             elif hasattr(button, "setChecked"):
                 button.setChecked(status == selected)
 
-    def _apply_review_empty_chrome(self, *, empty_db: bool) -> None:
-        """Collapse review-only chrome while the database has no invoices.
-
-        First-run workers should see one guided onboarding surface instead of
-        an empty table header, batch actions, preview and detail pane carrying
-        three competing "no records" messages.
-        """
-        active = getattr(self, "_review_empty_chrome_active", None)
-        if active is not None and bool(active) == bool(empty_db):
+    def _apply_review_empty_chrome(self, *, empty_db: bool, no_matches: bool = False) -> None:
+        """Keep import or filter recovery visible while hiding vacant review panes."""
+        state = (empty_db, no_matches)
+        if getattr(self, "_review_empty_chrome_active", None) == state:
             return
-        self._review_empty_chrome_active = bool(empty_db)
-        for attr in ("record_header", "batch_review_bar"):
+        self._review_empty_chrome_active = state
+        show_records = not (empty_db or no_matches)
+        self.workbench_top_toolbar.setVisible(not empty_db)
+        self.left_upper_widget.setProperty("empty", not show_records)
+        self.left_upper_widget.style().unpolish(self.left_upper_widget)
+        self.left_upper_widget.style().polish(self.left_upper_widget)
+        for attr in ("record_header",):
             widget = getattr(self, attr, None)
             if widget is not None:
-                widget.setVisible(not empty_db)
-        for attr in ("btn_soft_duplicate_review", "btn_hci_enter_review", "lbl_status_middle"):
+                widget.setVisible(show_records)
+        for attr in ("btn_hci_enter_review", "lbl_status_middle"):
             widget = getattr(self, attr, None)
             if widget is not None:
-                widget.setVisible(not empty_db)
+                widget.setVisible(show_records)
         preview = getattr(self, "preview_panel", None)
         if preview is not None:
-            preview.setVisible(not empty_db)
+            preview.setVisible(show_records)
         detail = getattr(self, "_detail_panel", None)
         if detail is not None:
-            detail.setVisible(not empty_db)
+            detail.setVisible(show_records)
         filter_bar = getattr(self, "filter_bar_widget", None)
         if filter_bar is not None:
             filter_bar.setVisible(not empty_db)
         upper = getattr(self, "left_upper_widget", None)
         if upper is not None:
-            if empty_db:
+            if not show_records:
                 upper.setMinimumHeight(0)
                 upper.setMaximumHeight(16777215)
                 upper.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
             else:
-                upper.setFixedHeight(276)
-                upper.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+                from .review_layout import RECORD_MIN_HEIGHT, RECORD_MAX_HEIGHT, PREVIEW_MIN_HEIGHT
+                upper.setMinimumHeight(RECORD_MIN_HEIGHT)
+                upper.setMaximumHeight(RECORD_MAX_HEIGHT)
+                upper.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+                vertical = getattr(self, "review_vertical_splitter", None)
+                if vertical is not None and self.height() <= 720 and not getattr(self, "_restored_left_splitter_sizes", None):
+                    vertical.setSizes([RECORD_MIN_HEIGHT, max(PREVIEW_MIN_HEIGHT, vertical.height() - RECORD_MIN_HEIGHT)])
         splitter = getattr(self, "main_splitter", None)
         if splitter is not None:
-            if empty_db:
+            if not show_records:
                 handles = splitter.handleWidth() * max(0, splitter.count() - 1)
                 usable = max(1, splitter.width() - handles)
                 splitter.setSizes([usable, 0])
             else:
-                splitter.setSizes([650, 450])
+                splitter.setSizes([650, DESIGN_V1_METRICS["review_detail_width"]])
 
     def _start_continuous_review(self) -> None:
         """Single batch entry: delegate to the continuous-review mode when ready."""
@@ -7601,6 +8068,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 minimum=str(spec.get("min") or ""),
                 maximum=str(spec.get("max") or ""),
             ))
+        sort_state = getattr(self, "_column_sort_state", None)
         return ReviewQuery(
             status=status,
             include_deleted=self.chk_show_deleted.isChecked() if hasattr(self, "chk_show_deleted") else False,
@@ -7609,12 +8077,24 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             invoice_ids=tuple(getattr(self, "_review_scope_ids", ())),
             limit=limit,
             offset=offset,
+            sort_key=VISIBLE_COLUMN_DEFINITIONS[sort_state[0]][0] if sort_state else "",
+            sort_descending=bool(sort_state and sort_state[1] == Qt.DescendingOrder),
             today=date.today(),
         )
 
     def _load_invoices(self, *, append=False, preserve_invoice_id=_SELECTION_ID_UNSET):
         if not self._persist_invoice_note():
             return
+        was_loading = getattr(self, "_review_window_loading", False)
+        self._review_window_loading = True
+        if not append:
+            self._review_load_generation = getattr(self, "_review_load_generation", 0) + 1
+        try:
+            return self._load_invoices_impl(append=append, preserve_invoice_id=preserve_invoice_id)
+        finally:
+            self._review_window_loading = was_loading
+
+    def _load_invoices_impl(self, *, append=False, preserve_invoice_id=_SELECTION_ID_UNSET):
         if not append:
             self._is_loading_more_invoices = False
         # SQLite owns review filtering, counting, ordering, and page boundaries.
@@ -7655,8 +8135,33 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 IGNORED: self.db.count_review_invoices(replace(base_query, status=IGNORED)),
                 ERROR: self.db.count_review_invoices(replace(base_query, status=ERROR)),
             }
+            signature = replace(base_query, status=self.current_filter_status, limit=50, offset=0)
+            if signature != getattr(self, "_review_window_signature", None):
+                self._review_window_start = 0
+                self._review_window_signature = signature
+            requested_offset = getattr(self, "_review_window_requested_offset", None)
+            if requested_offset is not None:
+                self._review_window_start = requested_offset
+                self._review_window_requested_offset = None
+            if self._column_filters_load_all and not append:
+                self._review_window_start = 0
+            offset += getattr(self, "_review_window_start", 0)
             page_query = replace(base_query, status=self.current_filter_status, offset=offset)
+            if not append and getattr(self, "_review_sort_reload_limit", None):
+                page_query = replace(page_query, limit=self._review_sort_reload_limit)
             total_matching = counts["all"] if self.current_filter_status is None else counts[self.current_filter_status]
+            if not append and getattr(self, "_review_window_start", 0) >= total_matching:
+                self._review_window_start = max(0, ((total_matching - 1) // page_size) * page_size)
+                offset = self._review_window_start
+                page_query = replace(page_query, offset=offset)
+            if (not append and requested_offset is None
+                    and preserve_invoice_id is not _SELECTION_ID_UNSET and prev_id is not None
+                    and not self._column_filters_load_all):
+                positions = self.db.review_invoice_positions(page_query, (prev_id,))
+                if positions and not offset <= positions[0] < offset + page_query.limit:
+                    offset = (positions[0] // page_size) * page_size
+                    self._review_window_start = offset
+                    page_query = replace(page_query, offset=offset)
             if getattr(self, "_column_filters_load_all", False) and not append:
                 page_query = replace(page_query, limit=max(1, total_matching))
             page_rows = self.db.list_review_invoices(page_query) if total_matching > offset else []
@@ -7733,7 +8238,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.table.setRowCount(len(self.invoices_list))
             if performance_trace is not None:
                 performance_trace.mark("item_population")
-            start_idx = offset if append else 0
+            # SQL offset includes the review window's absolute start; table
+            # rows are local to that window, including when we append a batch.
+            start_idx = len(existing_rows)
             for idx in range(start_idx, len(self.invoices_list)):
                 inv = self.invoices_list[idx]
                 inv_num = str(inv.get("invoice_number") or "")
@@ -7742,7 +8249,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 date_source = str(inv.get("date_source") or "")
                 display_date = expense_date or inv_date
                 total_amt = str(inv.get("total_amount") or "")
-                display_amount = self._format_table_amount(total_amt)
+                display_amount = format_currency_amount(inv.get("total_amount"), inv.get("currency"))
                 category = str(inv.get("category") or "未分类")
                 seller = str(inv.get("seller_name") or "")
                 display_status = self._get_invoice_data_status(inv)
@@ -7774,6 +8281,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     item.setData(SORT_KEY_ROLE, self._sort_key_for_column(col, inv, text))
                     item.setData(SORT_ID_ROLE, inv.get("id"))
 
+                    if col in (2, 3, 5):
+                        item.setFont(self._ledger_font)
                     if col == 3:
                         item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                         item.setToolTip(total_amt or display_amount)
@@ -7783,7 +8292,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                         item.setTextAlignment(Qt.AlignCenter | Qt.AlignVCenter)
                     if col == 0:
                         font = item.font()
-                        font.setBold(True)
+                        font.setBold(review_status == ERROR)
                         item.setFont(font)
                         badge = self._badge_spec_for_review_status(review_status)
                         if badge:
@@ -7791,7 +8300,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                         item.setToolTip(f"材料状态: {display_status}\n审核状态: {rev_chinese}")
                     elif col == 1:
                         font = item.font()
-                        font.setBold(True)
+                        font.setBold(display_status != "正常")
                         item.setFont(font)
                         badge = self._badge_spec_for_data_status(display_status)
                         if badge:
@@ -7814,7 +8323,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     elif col == 4 and seller:
                         item.setToolTip(seller)
                     elif col == 5 and inv_num:
-                        item.setForeground(QColor("#667085"))
+                        item.setForeground(self._ledger_secondary_color)
                         item.setToolTip(inv_num)
                     elif col == 6:
                         item.setToolTip(
@@ -7847,9 +8356,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 _log.error("Invoice count query failed: error_type=%s", type(exc).__name__)
 
             if total_in_db == 0:
-                self.lbl_empty_title.setText("当前没有发票记录")
+                self.lbl_empty_title.setText("还没有发票")
                 self.lbl_guide.setText(
-                    "支持拖拽或本地选择，也可通过手机扫码上传；配置邮箱后还能扫描邮件。"
+                    "导入后即可核对票面、补充材料，并生成报销包。"
                 )
                 self.lbl_guide.setStyleSheet("color: #667085; padding: 0px 4px;")
                 self.lbl_guide.setVisible(True)
@@ -7857,12 +8366,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 self.empty_filter_actions.setVisible(False)
                 self._apply_review_empty_chrome(empty_db=True)
             else:
-                self._apply_review_empty_chrome(empty_db=False)
+                self._apply_review_empty_chrome(empty_db=False, no_matches=total_in_db is not None)
                 if total_in_db is None:
                     self.lbl_empty_title.setText("暂时无法读取发票记录")
                     self.lbl_guide.setText("数据库查询失败，请重试；此状态不表示数据为空。")
                 else:
-                    self.lbl_empty_title.setText("没有符合条件的发票")
+                    self.lbl_empty_title.setText("没有匹配的发票")
                     self.lbl_guide.setText("请清空搜索词或重置筛选条件。")
                 self.lbl_guide.setStyleSheet("color: #6B7280; line-height: 1.5; border: none; padding: 0px; background-color: transparent;")
                 self.lbl_guide.setVisible(True)
@@ -7873,7 +8382,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.current_invoice = None
             self.current_preview_docs = []
             self.current_preview_index = 0
-            self._preview_empty_message = "没有符合条件的发票" if total_in_db > 0 else "请选择一张发票查看原件"
+            self._preview_empty_message = "没有匹配的发票" if total_in_db else "请选择一张发票查看原件"
             self._performance_mark_list("preview_trigger")
             self._update_document_preview()
             self._clear_detail_form()
@@ -7952,6 +8461,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
     def _load_claims(self, selected_claim_id=None):
         """Populate the claim groups dropdown from DB."""
+        if selected_claim_id is not None:
+            self._quick_claim_target_id = selected_claim_id
         current_claim_id = selected_claim_id
         if current_claim_id is None and hasattr(self, "combo_claims"):
             current_claim_id = self.combo_claims.currentData()
@@ -7980,6 +8491,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             idx = self.combo_claims.findData(current_claim_id)
             if idx >= 0:
                 self.combo_claims.setCurrentIndex(idx)
+        elif len(claims) > 1:
+            self.combo_claims.setCurrentIndex(-1)
         self.combo_claims.blockSignals(False)
         if hasattr(self._detail_panel, "claim_empty_hint"):
             self._detail_panel.claim_empty_hint.setVisible(not claims)
@@ -7991,11 +8504,16 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if not hasattr(self, "lbl_claim_total"):
             return
         claim_idx = self.combo_claims.currentIndex() if hasattr(self, "combo_claims") else -1
+        if hasattr(self, "review_claim_target"):
+            self.review_claim_target.setCurrentIndex(claim_idx)
+            self.review_claim_target.setToolTip(f"加入目标：{self.combo_claims.currentText() or '尚未选择'}\nCtrl+G 仅加入当前发票")
         if claim_idx < 0:
-            self.lbl_claim_total.setText("0 条记录 · 合计 ¥0.00")
+            self.lbl_claim_total.setText("加入目标：尚未选择")
             if hasattr(self._detail_panel, "lbl_claim_assignment"):
-                self._detail_panel.lbl_claim_assignment.set_value("未关联报销组")
-                self._detail_panel.btn_claim_assignment.setText("选择")
+                self._detail_panel.lbl_claim_assignment.set_value(
+                    (self._get_invoice_claim_group(self.current_invoice) or "未关联报销组") if self.current_invoice else "未关联报销组"
+                )
+                self._detail_panel.btn_claim_assignment.setText("选目标")
             if hasattr(self, "btn_add_to_claim"):
                 self.btn_add_to_claim.setText("加入")
                 self.btn_add_to_claim.setToolTip("请先选择报销组")
@@ -8010,8 +8528,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self._detail_panel._set_new_claim_input_visible(True, focus=False)
             self.lbl_claim_total.setText("输入名称并确认后即可加入发票")
             if hasattr(self._detail_panel, "lbl_claim_assignment"):
-                self._detail_panel.lbl_claim_assignment.set_value("未关联报销组")
-                self._detail_panel.btn_claim_assignment.setText("选择")
+                self._detail_panel.lbl_claim_assignment.set_value(
+                    (self._get_invoice_claim_group(self.current_invoice) or "未关联报销组") if self.current_invoice else "未关联报销组"
+                )
+                self._detail_panel.btn_claim_assignment.setText("选目标")
             self.btn_add_to_claim.setText("加入")
             self.btn_add_to_claim.setEnabled(False)
             self.btn_export.setEnabled(False)
@@ -8029,16 +8549,16 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if " - " in group_name:
             group_name = group_name.split(" - ", 1)[0]
 
-        from ..reimbursement import amount_total
+        from ..reimbursement import amount_total, currency_total
         count, total, has_missing = amount_total(invoices)
         suffix = "，部分金额缺失" if has_missing else ""
-        self.lbl_claim_total.setText(f"{count} 条记录 · 合计 ¥{total:.2f}{suffix}")
+        self.lbl_claim_total.setText(f"目标组：{group_name}\n{count} 条记录 · 合计 {currency_total(financial_rows(invoices))}{suffix}")
         self.lbl_claim_total.setToolTip(group_name)
         if hasattr(self._detail_panel, "lbl_claim_assignment"):
             self._detail_panel.lbl_claim_assignment.set_value(
                 (self._get_invoice_claim_group(self.current_invoice) or "未关联报销组") if self.current_invoice else "未关联报销组"
             )
-            self._detail_panel.btn_claim_assignment.setText("更换")
+            self._detail_panel.btn_claim_assignment.setText("选目标")
 
         if hasattr(self, "btn_add_to_claim"):
             existing_group = ""
@@ -8112,44 +8632,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         return f"当前筛选 {shown} 张"
 
     def _set_selection_total_status(self, selected_indexes):
-        if not selected_indexes:
-            prefix = self._format_status_count_prefix()
-            self._update_record_header_summary(selected_count=count)
-            self.lbl_status_left.setText(prefix)
-            self.lbl_status_left.setToolTip(prefix)
-            self._update_record_header_summary(selected_count=0)
-
-            mid_text = "未选择发票"
-            self.lbl_status_middle.setText(mid_text)
-            self.lbl_status_middle.setToolTip(mid_text)
-            return
-
-        def calculate_async():
-            if getattr(self, "_shutdown_requested", False) or not hasattr(self, "invoices_list") or not self.invoices_list:
-                return
-            rows = []
-            for idx in selected_indexes:
-                try:
-                    if 0 <= idx.row() < len(self.invoices_list):
-                        rows.append(self.invoices_list[idx.row()])
-                except Exception:
-                    pass
-            if not rows:
-                return
-            prefix = self._format_status_count_prefix()
-            count, total, has_missing = amount_total(rows)
-            suffix = " (部分金额缺失)" if has_missing else ""
-
-            self.lbl_status_left.setText(prefix)
-            self.lbl_status_left.setToolTip(prefix)
-
-            mid_text = f"已选中 {count} 张｜合计 ¥{total:.2f}{suffix}"
-            self.lbl_status_middle.setText(mid_text)
-            self.lbl_status_middle.setToolTip(mid_text)
-
-        QTimer.singleShot(0, calculate_async)
-
-    def _set_selection_total_status(self, selected_indexes):
+        generation = getattr(self, "_selection_summary_generation", 0) + 1
+        self._selection_summary_generation = generation
         if not selected_indexes:
             prefix = self._format_status_count_prefix()
             self.lbl_status_left.setText(prefix)
@@ -8162,6 +8646,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             return
 
         def calculate_async():
+            if generation != self._selection_summary_generation:
+                return
             if getattr(self, "_shutdown_requested", False) or not hasattr(self, "invoices_list") or not self.invoices_list:
                 return
             rows = []
@@ -8174,6 +8660,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             if not rows:
                 return
             prefix = self._format_status_count_prefix()
+            rows = financial_rows(rows)
             count, total, has_missing = amount_total(rows)
             suffix = " (部分金额缺失)" if has_missing else ""
 
@@ -8181,7 +8668,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.lbl_status_left.setToolTip(prefix)
             self._update_record_header_summary(selected_count=count)
 
-            mid_text = f"已选中 {count} 张｜合计 ¥{total:.2f}{suffix}"
+            mid_text = f"已选中 {count} 张｜合计 {currency_total(rows)}{suffix}"
             self.lbl_status_middle.setText(mid_text)
             self.lbl_status_middle.setToolTip(mid_text)
 
@@ -8202,6 +8689,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         )
 
     def _on_table_selection_changed(self):
+        if getattr(self._detail_panel, "_inline_edit_field", None):
+            self._detail_panel._cancel_inline_edit()
         # Triggered when users select table rows. Handles single and multi-selection modes.
         if not self._persist_invoice_note():
             current_id = self.current_invoice["id"]
@@ -8316,7 +8805,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             buyer_check_warning = self._buyer_warning(inv)
             # Update summary card via panel
             self._detail_panel.set_summary(
-                amount=total_amt, status=status, date=display_date,
+                amount=total_amt, currency=inv.get("currency"), status=status, date=display_date,
                 category=category, seller=seller, number=inv_num,
                 buyer_warning=buyer_check_warning,
                 date_warning=get_date_warning(inv),
@@ -9471,13 +9960,19 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         previous = getattr(self, "_approval_feedback_animation", None)
         if previous is not None:
             previous.stop()
+        duration = motion_duration(150)
+        if duration == 0:
+            effect = button.graphicsEffect()
+            if isinstance(effect, QGraphicsOpacityEffect):
+                effect.setOpacity(1.0)
+            return
         effect = button.graphicsEffect()
         if not isinstance(effect, QGraphicsOpacityEffect):
             effect = QGraphicsOpacityEffect(button)
             button.setGraphicsEffect(effect)
         effect.setOpacity(0.72)
         animation = QPropertyAnimation(effect, b"opacity", self)
-        animation.setDuration(motion_duration(190))
+        animation.setDuration(duration)
         animation.setStartValue(0.72)
         animation.setEndValue(1.0)
         animation.setEasingCurve(QEasingCurve.OutCubic)
@@ -9540,6 +10035,19 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 if performance_trace is not None:
                     performance_trace.finish("evidence_only", selected=len(selected_indexes))
                 return result
+            from ..amount_utils import parse_amount
+            for invoice in actionable_invoices:
+                try:
+                    amount = str(invoice.get("total_amount") or "").strip()
+                    expense_date = str(invoice.get("expense_date") or invoice.get("invoice_date") or "").strip()
+                    if amount:
+                        parse_amount(amount)
+                    if expense_date:
+                        date.fromisoformat(expense_date)
+                except ValueError:
+                    QMessageBox.warning(self, "无法通过审核", "金额或费用日期格式无效，请先编辑修正。")
+                    result["other_failed"] += 1
+                    return result
             if not self._confirm_approve_incomplete_invoices(
                 actionable_invoices,
                 skipped_evidence_count=result["evidence_only"],
@@ -9778,25 +10286,96 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self._end_data_operation("批量归组")
 
     def _open_export_invoice(self, item):
-        self.btn_return_claim.show()
         invoice_id = item.data(Qt.UserRole)
         if invoice_id is None:
             return
-        self._switch_main_page("review")
-        self._reset_invoice_filters()
-        self._review_scope_ids = (int(invoice_id),)
-        self._review_scope_total = 1
-        self._change_filter("all")
+        self._open_export_review_scope([invoice_id], "当前发票")
         self._select_invoice_by_id(invoice_id, fallback_first=False)
-        self.lbl_review_scope.setText("来自报销组 · 当前发票")
+
+    def _sync_export_issue_buttons(self):
+        issues = getattr(self, "_export_issue_ids", {})
+        for key, button in self.export_fix_buttons.items():
+            count = len(issues.get(key, ()))
+            button.setText(f"处理 {count} 张")
+            button.setAccessibleName(f"处理{button.parentWidget().lbl_label.text()}，{count} 张")
+            button.setVisible(count > 0)
+        self.btn_export_business_issues.setVisible(bool(issues.get("business")))
+
+    def _open_export_issue(self, issue: str):
+        ids = getattr(self, "_export_issue_ids", {}).get(issue, ())
+        if ids:
+            self._open_export_review_scope(ids, "待处理记录")
+
+    def _open_export_review_scope(self, invoice_ids, description: str):
+        current = self.export_group_list.currentItem()
+        selected = self.export_invoice_list.currentItem()
+        self._export_return_context = {
+            "claim_id": current.data(Qt.UserRole) if current else None,
+            "invoice_id": selected.data(Qt.UserRole) if selected else None,
+            "scroll": self.export_invoice_list.verticalScrollBar().value(),
+        }
+        self._clear_review_scope(reload=False)
+        self._review_scope_ids = tuple(int(value) for value in invoice_ids)
+        self._review_scope_total = len(self._review_scope_ids)
+        self._review_scope_origin = "export"
+        self._switch_main_page("review", preserve_review_scope=True)
+        self._reset_invoice_filters()
+        self.btn_return_claim.show()
+        self.lbl_review_scope.setText(f"来自报销组 · {description}")
+        self.table.setFocus(Qt.OtherFocusReason)
+
+    def _return_to_export_group(self):
+        context = getattr(self, "_export_return_context", {})
+        self._clear_review_scope(reload=False)
+        self.btn_return_claim.hide()
+        self._switch_main_page("export")
+        for index in range(self.export_group_list.count()):
+            if self.export_group_list.item(index).data(Qt.UserRole) == context.get("claim_id"):
+                self.export_group_list.setCurrentRow(index)
+                break
+        for index in range(self.export_invoice_list.count()):
+            if self.export_invoice_list.item(index).data(Qt.UserRole) == context.get("invoice_id"):
+                self.export_invoice_list.setCurrentRow(index)
+                break
+        self.export_invoice_list.verticalScrollBar().setValue(context.get("scroll", 0))
+        self.export_invoice_list.setFocus(Qt.OtherFocusReason)
+        self._export_return_context = {}
 
     def _choose_claim_invoices(self):
+        current = self.export_group_list.currentItem()
+        self._open_claim_review(current.data(Qt.UserRole) if current is not None else None)
+
+    def _clear_claim_review_target(self):
+        self._quick_claim_target_id = None
+        self.combo_claims.setCurrentIndex(-1)
+        self._update_claim_total()
+
+    def _open_claim_review(self, claim_id) -> bool:
         self._switch_main_page("review")
+        if self.center_stack.currentWidget() is not self.review_page:
+            return False
+
+        # An export refresh deliberately preserves its previous selection.
+        # Bind the requested ID only after leaving that page so its selection
+        # cannot restore a different group as the Review assignment target.
+        target_available = True
+        if claim_id is not None:
+            try:
+                self._load_claims(selected_claim_id=claim_id)
+                target_available = self.combo_claims.currentData() == claim_id
+            except Exception as exc:
+                _log.warning("Unable to select Review claim target: %s", type(exc).__name__)
+                target_available = False
+            if not target_available:
+                self._clear_claim_review_target()
         self._reset_invoice_filters()
         self._change_filter("all")
-        if self.center_stack.currentWidget() is self.review_page:
-            self._detail_panel.detail_tabs.setCurrentIndex(1)
+        self._detail_panel.detail_tabs.setCurrentIndex(1)
+        if target_available:
             self.statusBar().showMessage("选择发票后，在右侧“报销信息”中关联报销组。", 8000)
+        else:
+            self.statusBar().showMessage("目标报销组已不存在或暂不可读取，请重新选择加入目标。", 8000)
+        return True
 
     def _open_soft_duplicate_review(self):
         from .duplicate_review_dialog import DuplicateReviewDialog
@@ -10011,11 +10590,31 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             return
         try:
             claim_id = self.db.create_claim_group(name)
-            self._load_claims(selected_claim_id=claim_id)
-            self._refresh_export_page()
-            self._choose_claim_invoices()
         except Exception:
             QMessageBox.warning(self, "创建失败", "报销组未能创建，请检查名称或数据目录。")
+            return
+
+        # Creation has committed. The new ID, not a possibly stale export
+        # list row, is the intended target. Refresh export when it is next
+        # visible instead of doing another material preflight before Review.
+        self.export_dirty = True
+        try:
+            if not self._open_claim_review(claim_id):
+                blocked_message = self.statusBar().currentMessage()
+                self._load_claims()
+                self._refresh_export_page()
+                self.statusBar().showMessage(
+                    "报销组已创建，尚未切换到审核页。" + (blocked_message or "请完成当前操作后再选择发票。"),
+                    8000,
+                )
+            elif self.combo_claims.currentData() != claim_id:
+                self.statusBar().showMessage("报销组已创建，但目标暂不可用，请刷新后重新选择加入目标。", 8000)
+        except Exception as exc:
+            _log.warning("Claim created but Review handoff failed: %s", type(exc).__name__)
+            self.export_dirty = True
+            if self.center_stack.currentWidget() is self.review_page:
+                self._clear_claim_review_target()
+            QMessageBox.warning(self, "报销组已创建", "报销组已创建，但界面未能更新。请刷新后重新选择加入目标。")
 
     def _create_claim(self):
         """Insert a new claim group into DB and reload dropdown."""
@@ -10065,11 +10664,49 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self._load_claims()
         self.statusBar().showMessage(f"已删除空报销组：{claim_name}", 3000)
 
+    def _choose_review_claim_target(self, index: int):
+        self.combo_claims.setCurrentIndex(index)
+        self._quick_claim_target_id = self.combo_claims.currentData()
+        if self._quick_claim_target_id == self._NEW_CLAIM_VALUE:
+            self._detail_panel.detail_tabs.setCurrentIndex(1)
+            self._detail_panel._set_new_claim_input_visible(True, focus=True)
+
     def _add_current_invoice_to_claim(self):
         """Keyboard assignment acts on the current row, even with multiple selection."""
         if self.center_stack.currentWidget() is not self.review_page:
             return
+        if not self._reason_edit_allowed():
+            return
+        target = self.combo_claims.currentData()
+        needs_choice = self.combo_claims.currentIndex() < 0 or (
+            self.combo_claims.count() > 2 and target != getattr(self, "_quick_claim_target_id", None)
+        )
+        if self.table.selectionModel().selectedRows() and needs_choice:
+            self.review_claim_target.setFocus()
+            self.review_claim_target.showPopup()
+            return
         self._link_invoices_to_claim(current_only=True, show_result=False)
+
+    def _undo_claim_assignment(self):
+        undo = getattr(self, "_claim_assignment_undo", None)
+        if undo is None or not self._reason_edit_allowed():
+            return
+        claim_id, invoice_id, link_id = undo
+        try:
+            removed = self.db.remove_invoice_from_claim(claim_id, invoice_id, expected_link_id=link_id)
+        except Exception as exc:
+            _log.warning("Claim assignment undo failed: %s", type(exc).__name__)
+            self.statusBar().showMessage("撤销未完成，请稍后重试。", 5000)
+            return
+        if removed:
+            self._load_claims()
+            self._load_invoices(preserve_invoice_id=invoice_id)
+            message = "已撤销本次归组。"
+        else:
+            message = "关联已变化或报销组已锁定，未撤销。"
+        self._claim_assignment_undo = None
+        self.claim_assignment_feedback.hide()
+        self.statusBar().showMessage(message, 5000)
 
     def _link_invoices_to_claim(self, *, current_only=False, show_result=True):
         """Map selected invoices to the dropdown claim group in the SQLite DB."""
@@ -10105,9 +10742,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         try:
             for idx in selected_indexes:
                 inv = self.invoices_list[idx.row()]
-                success = self.db.add_invoice_to_claim(claim_id, inv["id"])
+                link_id = self.db.add_invoice_to_claim_with_token(claim_id, inv["id"]) if current_only else None
+                success = link_id is not None if current_only else self.db.add_invoice_to_claim(claim_id, inv["id"])
                 if success:
                     linked_count += 1
+                    if current_only:
+                        self._claim_assignment_undo = (claim_id, inv["id"], link_id)
                     continue
                 error = getattr(self.db, "last_error", "")
                 if error == "already_in_other_claim":
@@ -10147,6 +10787,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             dialog_title = "关联结果" if linked_count else "未关联"
             if show_result:
                 QMessageBox.information(self, dialog_title, msg)
+            elif linked_count:
+                self.statusBar().clearMessage()
+                self.lbl_claim_assignment_feedback.setText(f"已加入：{claim_name}")
+                self.lbl_claim_assignment_feedback.setToolTip(f"已将当前发票加入：{claim_name}")
+                self.claim_assignment_feedback.show()
             self._load_claims()
             self._select_row_hint = self._capture_selection_row_hint()
             if current_only:
@@ -10221,6 +10866,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         claim_id: int,
         *,
         include_to_review: bool = True,
+        reimbursement_config: dict | None = None,
     ) -> dict:
         snapshot = getattr(self, "_export_material_snapshot", None)
         if snapshot is not None:
@@ -10233,10 +10879,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             return self._claim_export_preflight_stats_for_range(
                 claim_id, include_to_review=include_to_review,
                 invoices=rows, materials_by_id=materials,
+                reimbursement_config=reimbursement_config,
             )
         return self._claim_export_preflight_stats_for_range(
             claim_id,
             include_to_review=include_to_review,
+            reimbursement_config=reimbursement_config,
         )
 
     def _claim_export_preflight_stats_for_range(
@@ -10246,6 +10894,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         include_to_review: bool,
         invoices: list[dict] | None = None,
         materials_by_id: dict[int, dict] | None = None,
+        duplicate_ids: set[int] | None = None,
+        reimbursement_config: dict | None = None,
     ) -> dict:
         """Calculate preflight stats for the selected export status range.
 
@@ -10253,66 +10903,19 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         claim rows and inspected the files reuse them, so the workbench summary
         can inspect every claim's materials in a single pass.
         """
-        from ..claim_export import inspect_invoice_materials, summarize_extra_material_issues
-
+        from ..claim_export import claim_export_preflight
         if invoices is None:
             invoices = self.db.get_claim_invoices(claim_id)
-        material_statuses = {APPROVED}
-        if include_to_review:
-            material_statuses.add(TO_REVIEW)
-        stats = {
-            APPROVED: 0,
-            TO_REVIEW: 0,
-            IGNORED: 0,
-            ERROR: 0,
-            "missing_attachment": 0,
-            "missing_amount": 0,
-            "invalid_amount": 0,
-            "missing_extra": 0,
-            "unavailable_extra": 0,
-        }
-        material_invoices = []
-        for inv in invoices:
-            if is_pending_evidence_invoice(inv):
-                continue
-            status = inv.get("review_status") or TO_REVIEW
-            if status in (APPROVED, TO_REVIEW, IGNORED, ERROR):
-                stats[status] += 1
-            if status in material_statuses:
-                material_invoices.append(inv)
-                if not str(inv.get("attachment_path") or "").strip():
-                    stats["missing_attachment"] += 1
-                amount_text = str(inv.get("total_amount") or "").strip()
-                if not amount_text:
-                    stats["missing_amount"] += 1
-                else:
-                    try:
-                        amount_value = Decimal(amount_text.replace(",", ""))
-                    except InvalidOperation:
-                        stats["invalid_amount"] += 1
-                    else:
-                        if not amount_value.is_finite():
-                            stats["invalid_amount"] += 1
-        if materials_by_id is None:
-            stats.update(summarize_extra_material_issues(material_invoices, RUNTIME_DIR))
-        else:
-            missing_attachment = missing_extra = unavailable_extra = 0
-            for inv in material_invoices:
-                result = materials_by_id.get(int(inv.get("id") or 0))
-                if result is None:
-                    # Not part of the caller's snapshot (state changed between
-                    # passes): inspect it directly instead of guessing.
-                    result = inspect_invoice_materials(inv, RUNTIME_DIR)
-                if not result["attachment_available"]:
-                    missing_attachment += 1
-                if result["missing_extra"]:
-                    missing_extra += 1
-                if result["unavailable_extra"]:
-                    unavailable_extra += 1
-            stats["missing_attachment"] = missing_attachment
-            stats["missing_extra"] = missing_extra
-            stats["unavailable_extra"] = unavailable_extra
-        return stats
+        if duplicate_ids is None:
+            decisions = getattr(self, "_export_duplicate_snapshot", None)
+            if decisions is None:
+                decisions = self.db.duplicate_review_snapshot()
+                if getattr(self, "_export_material_snapshot", None) is not None:
+                    self._export_duplicate_snapshot = decisions
+            duplicate_ids = decisions["duplicate"]
+        return claim_export_preflight(invoices, RUNTIME_DIR, include_to_review=include_to_review,
+            reimbursement_config=self.config if reimbursement_config is None else reimbursement_config,
+            duplicate_ids=duplicate_ids, materials_by_id=materials_by_id)
 
     def _format_claim_export_preflight_text(self, stats: dict) -> str:
         return (
@@ -10324,27 +10927,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             f"金额无效：{stats.get('invalid_amount', 0)} 张\n"
             f"缺补充材料：{stats.get('missing_extra', 0)} 张\n"
             f"材料不可用：{stats.get('unavailable_extra', 0)} 张\n"
-            "已忽略和异常发票不会进入报销包。"
+            + "\n".join(stats.get("business_blockers", ())) + "\n已忽略和异常发票不会进入报销包。"
         )
 
     def _claim_export_material_blocker_text(self, stats: dict) -> str:
         """Return one fail-closed preflight message for all export invariants."""
-        blockers = []
-        missing_attachment = int(stats.get("missing_attachment", 0) or 0)
-        missing_amount = int(stats.get("missing_amount", 0) or 0)
-        invalid_amount = int(stats.get("invalid_amount", 0) or 0)
-        missing_extra = int(stats.get("missing_extra", 0) or 0)
-        unavailable_extra = int(stats.get("unavailable_extra", 0) or 0)
-        if missing_attachment:
-            blockers.append(f"缺原件 {missing_attachment} 张")
-        if missing_amount:
-            blockers.append(f"缺金额 {missing_amount} 张")
-        if invalid_amount:
-            blockers.append(f"金额无效 {invalid_amount} 张")
-        if missing_extra:
-            blockers.append(f"缺补充材料 {missing_extra} 张")
-        if unavailable_extra:
-            blockers.append(f"补充材料不可用 {unavailable_extra} 张")
+        from ..claim_export import export_preflight_blockers
+        blockers = export_preflight_blockers(stats)
         if not blockers:
             return ""
         return "导出已阻断：" + "；".join(blockers) + "。请修复后重试。"
@@ -10378,38 +10967,60 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Question)
-        box.setWindowTitle("确认导出范围")
-        box.setText(
-            f"将开始导出【{claim_name}】的报销文件包。\n\n"
-            "默认策略仅打包处于「已审核通过 (approved)」状态的合格发票。\n"
-            "对于当前处于「待审核」或「异常」状态的关联记录，您希望如何处理？"
-        )
-        box.setInformativeText(self._format_claim_export_preflight_text(preflight_stats))
+        box.setTextFormat(Qt.PlainText)
         page_scope = self._current_page_key() == "export"
         selected_pending = bool(self.export_scope.currentData()) if page_scope else False
-        btn_approved_only = None if page_scope and selected_pending else box.addButton(" 仅打包已通过发票", QMessageBox.YesRole)
-        btn_include_all = box.addButton(" 导出已通过 + 待审核发票", QMessageBox.NoRole) if not page_scope or selected_pending else None
+        cfg = getattr(self, "config", None) or load_config_safe()
+        configured_export_dir = getattr(self, "_export_dir", None) or resolve_export_directory(cfg)
+        export_destination_label = "已配置的本机导出目录（可在设置中查看）"
+        rows = financial_rows(self.db.get_claim_invoices(claim_id))
+        approved_rows = [row for row in rows if (row.get("review_status") or TO_REVIEW) == APPROVED]
+        pending_rows = [row for row in rows if (row.get("review_status") or TO_REVIEW) == TO_REVIEW]
+        box.setWindowTitle("确认导出报销包")
+        if page_scope:
+            selected_rows = approved_rows + (pending_rows if selected_pending else [])
+            scope_name = "已通过和待审核发票" if selected_pending else "仅已通过发票"
+            box.setText(f"导出【{claim.get('name') or claim_name}】\n\n范围：{scope_name}\n"
+                        f"共 {len(selected_rows)} 张 · {currency_total(selected_rows)}\n目录：{export_destination_label}")
+            box.addButton("确认导出", QMessageBox.YesRole)
+            btn_approved_only = btn_include_all = None
+        else:
+            box.setText(f"导出【{claim.get('name') or claim_name}】\n\n"
+                        f"已通过：{len(approved_rows)} 张 · {currency_total(approved_rows)}\n"
+                        f"待审核：{len(pending_rows)} 张 · {currency_total(pending_rows)}\n目录：{export_destination_label}")
+            btn_approved_only = box.addButton(" 仅打包已通过发票", QMessageBox.YesRole)
+            btn_include_all = box.addButton(" 导出已通过 + 待审核发票", QMessageBox.NoRole) if pending_rows else None
+        box.setInformativeText(
+            "成功导出后，报销组成员与财务信息将锁定。已忽略和异常发票不进入报销包。"
+            + ("本次包含待审核发票，请确认票面与材料。" if selected_pending else "")
+        )
         btn_cancel = box.addButton("取消", QMessageBox.RejectRole)
+        box.setDefaultButton(btn_cancel)
         box.exec()
         if box.clickedButton() is None or box.clickedButton() == btn_cancel:
             return
 
-        include_to_review = btn_include_all is not None and box.clickedButton() == btn_include_all
+        include_to_review = selected_pending if page_scope else btn_include_all is not None and box.clickedButton() == btn_include_all
+        # Another window may have saved company settings while this page or the
+        # confirmation dialog was open. Validate and export using the same fresh
+        # snapshot, without changing the destination already confirmed above.
+        saved_config = load_config_safe()
+        reimbursement_config = saved_config.get("reimbursement", saved_config)
+        self.config = {**(self.config or {}), "reimbursement": deepcopy(reimbursement_config)}
         selected_stats = self._claim_export_preflight_stats(
             claim_id,
             include_to_review=include_to_review,
+            reimbursement_config=reimbursement_config,
         )
         material_blocker = self._claim_export_material_blocker_text(selected_stats)
         if material_blocker:
+            if page_scope:
+                self._refresh_export_page()
             QMessageBox.warning(self, "导出已阻断", material_blocker)
             return
         if not self._try_begin_data_operation("报销组导出"):
             return
 
-        cfg = load_config_safe()
-        configured_export_dir = (
-            getattr(self, "_export_dir", None) or resolve_export_directory(cfg)
-        )
         self._claim_export_context = {
             "claim_name": claim_name,
             "configured_export_dir": Path(configured_export_dir),
@@ -10429,7 +11040,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             project_root=PROJECT_ROOT,
             runtime_dir=RUNTIME_DIR,
             include_to_review=include_to_review,
-            reimbursement_config=cfg.get("reimbursement", {}),
+            reimbursement_config=reimbursement_config,
             export_root=Path(configured_export_dir),
         )
         self.claim_export_worker = worker
@@ -11022,6 +11633,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         path = Path(path)
         if not self._try_begin_data_operation("本地导入"):
             return False
+        self._clear_local_failure_details()
         file_count = len(file_paths) if file_paths is not None else None
         if file_count is None:
             self.write_log(" [本地导入] 已选择本地发票文件夹。")
@@ -11227,6 +11839,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 source = str(item.get("source") or "压缩包")
                 reason = str(item.get("reason") or "未处理")
                 lines.append(f"  · {source}: {reason}")
+        if stats.get("failure_details"):
+            lines.extend(["", "关闭后可在导入中心的本次运行中点击“查看失败明细”，定位失败文件并按原因处理。"])
         return "\n".join(lines)
 
     def _import_local_finished(self, stats: dict):
@@ -11261,6 +11875,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 status="cancelled",
                 new_invoice_ids=new_ids,
                 review_invoice_ids=review_ids,
+                local_failure_details=stats.get("failure_details", ()),
             )
             if performance_trace is not None:
                 performance_trace.mark("T2_state_update")
@@ -11295,6 +11910,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             status="complete",
             new_invoice_ids=new_ids,
             review_invoice_ids=review_ids,
+            local_failure_details=stats.get("failure_details", ()),
         )
         if performance_trace is not None:
             performance_trace.mark("T2_state_update")

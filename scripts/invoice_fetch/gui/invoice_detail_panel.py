@@ -944,6 +944,7 @@ class InvoiceDetailPanel(QWidget):
 
 
 
+        self._cancel_inline_edit()
         self.txt_id.clear()
 
 
@@ -1385,7 +1386,8 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-                    number: str = "", buyer_warning: str = "", date_warning: str = ""):
+                    number: str = "", buyer_warning: str = "", date_warning: str = "",
+                    currency: str | None = "CNY"):
 
 
 
@@ -1393,7 +1395,7 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-        self.lbl_sum_amount.setText(self._format_amount_display(amount))
+        self.lbl_sum_amount.setText(self._format_amount_display(amount, currency))
 
 
 
@@ -1481,6 +1483,8 @@ class InvoiceDetailPanel(QWidget):
 
 
 
+        if self.txt_id.text() != inv_id:
+            self._cancel_inline_edit()
         self.txt_id.setText(inv_id)
         self.category_memory_allowed = category_memory_allowed
 
@@ -1860,6 +1864,9 @@ class InvoiceDetailPanel(QWidget):
 
     def _show_claim_assignment_menu(self):
         menu = QMenu(self)
+        def choose(index):
+            self.combo_claims.setCurrentIndex(index)
+            self.combo_claims.activated.emit(index)
         for index in range(self.combo_claims.count()):
             label = self.combo_claims.itemText(index)
             group_id = self.combo_claims.itemData(index)
@@ -1868,10 +1875,10 @@ class InvoiceDetailPanel(QWidget):
             action = menu.addAction(label)
             action.setCheckable(True)
             action.setChecked(index == self.combo_claims.currentIndex())
-            action.triggered.connect(lambda checked=False, i=index: self.combo_claims.setCurrentIndex(i))
+            action.triggered.connect(lambda checked=False, i=index: choose(i))
         current_id = self.combo_claims.currentData()
         if isinstance(current_id, int) and current_id > 0:
-            menu.addAction("移出报销组", lambda: self.combo_claims.setCurrentIndex(-1))
+            menu.addAction("清除加入目标", lambda: self.combo_claims.setCurrentIndex(-1))
         menu.addSeparator()
         menu.addAction("新建报销组", self._toggle_new_claim_input)
         menu.exec(self.btn_claim_assignment.mapToGlobal(self.btn_claim_assignment.rect().bottomLeft()))
@@ -2054,43 +2061,10 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-    def _format_amount_display(self, amount_text: str) -> str:
+    def _format_amount_display(self, amount_text: str, currency: str | None = "CNY") -> str:
+        from ..reimbursement import format_currency_amount
 
-
-
-        """Format amount for display."""
-
-
-
-        amount_text = str(amount_text or "").strip()
-
-
-
-        if not amount_text:
-
-
-
-            return "¥—"
-
-
-
-        try:
-
-
-
-            from decimal import Decimal, InvalidOperation
-
-
-
-            return f"¥{Decimal(amount_text):.2f}"
-
-
-
-        except (InvalidOperation, ValueError, TypeError):
-
-
-
-            return f"¥{amount_text}"
+        return format_currency_amount(amount_text, currency)
 
 
 
@@ -2138,6 +2112,8 @@ class InvoiceDetailPanel(QWidget):
         self.reimbursement_scroll.setFrameShape(QFrame.NoFrame)
         self.reimbursement_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         reimbursement_content = QWidget()
+        reimbursement_content.setProperty('surfaceRole', 'content')
+        self.reimbursement_scroll.viewport().setProperty('surfaceRole', 'content')
         reimbursement_layout = QVBoxLayout(reimbursement_content)
         reimbursement_layout.setContentsMargins(8, 8, 8, 8)
         self.claim_empty_hint = QLabel("暂无报销组。可先新建报销组，再将当前发票加入报销。")
@@ -4974,7 +4950,13 @@ class InvoiceDetailPanel(QWidget):
         editor = editors.get(field_name)
         if editor is None:
             return
+        if (getattr(self, "_inline_edit_field", None) == field_name
+                and getattr(self, "_inline_edit_invoice_id", None) == self.txt_id.text()):
+            self.inline_edit_bar.show()
+            self.inline_edit_input.setFocus()
+            return
         self._inline_edit_field = field_name
+        self._inline_edit_invoice_id = self.txt_id.text()
         self._inline_edit_source = editor.text()
         self.inline_edit_label.setText(f"编辑{self._inline_edit_caption(field_name)}")
         self.inline_edit_input.setText(editor.text())
@@ -4995,6 +4977,9 @@ class InvoiceDetailPanel(QWidget):
         field_name = getattr(self, "_inline_edit_field", None)
         if not field_name:
             return
+        if self.txt_id.text() != self._inline_edit_invoice_id:
+            self._cancel_inline_edit()
+            return
         value = self.inline_edit_input.text().strip()
         values = {
             "number": self.txt_number.text(),
@@ -5002,16 +4987,35 @@ class InvoiceDetailPanel(QWidget):
             "amount": self.txt_amount.text(),
             "buyer": self.txt_buyer.text(),
             "seller": self.txt_seller.text(),
+            "category": self.combo_category.currentText(),
         }
+        original = dict(values)
         values[field_name] = value
         try:
+            if values["amount"]:
+                values["amount"] = format(parse_amount(values["amount"]), "f")
+            if values["date"]:
+                date_type.fromisoformat(values["date"])
+        except ValueError:
+            QMessageBox.warning(self, "字段校验", "金额必须是有效金额且最多两位小数；费用日期必须是 YYYY-MM-DD。")
+            self.inline_edit_input.setFocus()
+            return
+        invoice_id = self._inline_edit_invoice_id
+        try:
             self._set_core_field_values(**values)
-            if self._cb is not None and self._cb.on_save_fields() is False:
-                values[field_name] = self._inline_edit_source or ""
-                self._set_core_field_values(**values)
-        finally:
-            self._inline_edit_field = None
-            self.inline_edit_bar.hide()
+            saved = self._cb is None or self._cb.on_save_fields() is not False
+        except Exception:
+            saved = False
+            QMessageBox.warning(self, "保存失败", "未能保存发票修改，请重试。")
+        if not saved:
+            if self.txt_id.text() == invoice_id:
+                self._set_core_field_values(**original)
+                self._inline_edit_field = field_name
+                self.inline_edit_bar.show()
+                self.inline_edit_input.setText(value)
+                self.inline_edit_input.setFocus()
+            return
+        self._cancel_inline_edit()
 
     def _cancel_inline_edit(self) -> None:
         self._inline_edit_field = None
@@ -5117,7 +5121,8 @@ class EditFieldsDialog(QDialog):
         confirm.clicked.connect(self._accept_if_valid)
         buttons.addWidget(cancel)
         buttons.addWidget(confirm)
-        layout.addLayout(buttons)
+        from .dialog_shell import add_dialog_footer
+        add_dialog_footer(self, layout, buttons)
 
         self.txt_buyer.setToolTip(buyer)
         self.txt_seller.setToolTip(seller)

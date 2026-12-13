@@ -7,13 +7,13 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QTimer, QUrl, Qt
+from PySide6.QtCore import QEvent, QPointF, QTimer, QUrl, Qt
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut, QTransform
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
-    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
+    QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
     QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QStackedWidget,
-    QTextEdit, QVBoxLayout, QWidget,
+    QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..config import RUNTIME_DIR
@@ -96,11 +96,18 @@ class PreviewMixin:
         return
 
     def _init_preview_panel(self):
-        self.preview_panel = QGroupBox("原件预览")
+        self.preview_panel = QFrame()
+        self.preview_panel.setAccessibleName("原件预览")
         self.preview_panel.setFocusPolicy(Qt.StrongFocus)
         preview_layout = QVBoxLayout(self.preview_panel)
         preview_layout.setContentsMargins(8, 8, 8, 8)
-        preview_layout.setSpacing(0)
+        preview_layout.setSpacing(6)
+        self.preview_title = QLabel("原件预览", self.preview_panel)
+        self.preview_title.setProperty("class", "SectionTitle")
+        heading = QHBoxLayout()
+        heading.addWidget(self.preview_title)
+        heading.addStretch(1)
+        preview_layout.addLayout(heading)
 
         self.preview_workbench = QWidget(self.preview_panel)
         self.preview_workbench.setObjectName("PreviewWorkbench")
@@ -220,7 +227,7 @@ class PreviewMixin:
         self.lbl_image_preview = QLabel()
         self.lbl_image_preview.setAlignment(Qt.AlignCenter)
         self.lbl_image_preview.setStyleSheet("background-color: #F1F5F9;")
-        self.image_scroll_area.setStyleSheet("background-color: #F1F5F9; border: none;")
+        self.image_scroll_area.setObjectName("InvoiceImageCanvas")
         self.lbl_image_preview.installEventFilter(self)
         self.image_scroll_area.setWidget(self.lbl_image_preview)
 
@@ -228,7 +235,7 @@ class PreviewMixin:
         container_layout.addWidget(self.preview_stack)
 
         self._init_overlay_toolbar()
-        # overlay_toolbar floats on preview_container directly
+        heading.addWidget(self.overlay_toolbar)
         self._reposition_overlay_toolbar()
 
         # Bind container resizing to overlay position alignment (Y-offset smaller = 4px)
@@ -250,14 +257,31 @@ class PreviewMixin:
             return
         tb = self.overlay_toolbar
         container = self.preview_container
+        if not hasattr(self, "preview_overflow_button"):
+            button = QToolButton(tb)
+            button.setText("更多")
+            button.setPopupMode(QToolButton.InstantPopup)
+            button.setMenu(QMenu(button))
+            tb.layout().addWidget(button)
+            self.preview_overflow_button = button
+        overflow = self.preview_overflow_button
+        overflow.hide()
+        overflow.menu().clear()
+        for button in tb.findChildren(QToolButton):
+            if button is not overflow:
+                button.show()
         tb.adjustSize()
-        w = tb.width()
-        c_w = container.width()
-        # Top-right alignment with 16px right padding and 10px top padding (never blocks center title)
-        x = max(8, c_w - w - 16)
-        y = 10
-        tb.move(x, y)
-        tb.raise_()
+        for button in reversed([b for b in tb.findChildren(QToolButton) if b is not overflow]):
+            if tb.sizeHint().width() <= max(0, container.width() - 16):
+                break
+            button.hide()
+            overflow.show()
+            action = overflow.menu().addAction(button.toolTip() or button.text())
+            action.setEnabled(button.isEnabled())
+            action.triggered.connect(lambda checked=False, target=button: target.click())
+            tb.adjustSize()
+        tb.adjustSize()
+        tb.updateGeometry()
 
     def _show_overlay_toolbar(self):
         if hasattr(self, "overlay_hide_timer"):
@@ -431,6 +455,8 @@ class PreviewMixin:
             action = getattr(self, "preview_actions", {}).get(name)
             if action is not None:
                 action.setEnabled(enabled)
+        if isinstance(getattr(self, "overlay_toolbar", None), QWidget):
+            self._reposition_overlay_toolbar()
 
     def _set_preview_action_availability(self, file_path):
         """Apply capability-specific states and explain every disabled action."""
@@ -457,6 +483,8 @@ class PreviewMixin:
             action = self.preview_actions[name]
             action.setEnabled(exists)
             action.setToolTip("" if exists else missing_reason)
+        if isinstance(getattr(self, "overlay_toolbar", None), QWidget):
+            self._reposition_overlay_toolbar()
 
     def _reset_pdf_preview_state(self) -> None:
         """Release the PDF surface when the preview moves to another surface.
@@ -516,6 +544,7 @@ class PreviewMixin:
             self.pdf_view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
         elif self.preview_stack.currentWidget() == self.image_scroll_area:
             self._update_image_display()
+        self._refresh_zoom_percent()
 
     def _zoom_fit_page(self):
         self.image_zoom_mode = "fit_page"
@@ -524,6 +553,7 @@ class PreviewMixin:
             self.pdf_view.setZoomMode(QPdfView.ZoomMode.FitInView)
         elif self.preview_stack.currentWidget() == self.image_scroll_area:
             self._update_image_display()
+        self._refresh_zoom_percent()
 
     def _zoom_100(self):
         self.image_zoom_mode = "custom"
@@ -534,6 +564,7 @@ class PreviewMixin:
             self.pdf_view.setZoomFactor(1.0)
         elif self.preview_stack.currentWidget() == self.image_scroll_area:
             self._update_image_display()
+        self._refresh_zoom_percent()
 
     def _zoom_in(self):
         QPdfDocument, QPdfView = get_qt_pdf_classes()
@@ -703,8 +734,8 @@ class PreviewMixin:
                 self._performance_preview_trace = None
             return
 
-        # Keep default state as hidden, show toolbar when mouse enters
-        self.overlay_toolbar.hide()
+        # Loaded documents keep their actions discoverable without a hover.
+        self._show_overlay_toolbar()
         self._set_zoom_buttons_enabled(True)
 
         suffix = file_path.suffix.lower()
@@ -750,7 +781,7 @@ class PreviewMixin:
             else:
                 self._reset_pdf_preview_state()
                 self.current_image_pixmap = pixmap
-                self.image_zoom_mode = "fit_width"
+                self.image_zoom_mode = "fit_page"
                 self.image_zoom_factor = 1.0
                 self._update_image_display()
                 self.preview_stack.setCurrentWidget(self.image_scroll_area)
@@ -769,6 +800,7 @@ class PreviewMixin:
                 performance_trace.finish("paint_unobserved", surface="preview")
             self._performance_preview_trace = None
 
+        self._refresh_zoom_percent()
         load_elapsed_ms = int((time.perf_counter() - preview_start) * 1000)
         fallback_text = " fallback=1" if used_fallback else ""
         self.write_log(
@@ -827,6 +859,7 @@ class PreviewMixin:
         if self.pdf_view is not None:
             self.pdf_view.installEventFilter(self)
         self._update_pdf_page_buttons()
+        self._refresh_zoom_percent()
         performance_trace = getattr(self, "_performance_preview_trace", None)
         if performance_trace is not None:
             performance_trace.mark("document_ready")
@@ -897,7 +930,7 @@ class PreviewMixin:
             new_page = current + delta
             if new_page < 0 or new_page >= page_count:
                 return False
-            nav.jump(new_page, 0.0, 0.0)
+            nav.jump(new_page, QPointF(), 0.0)
             self._update_pdf_page_buttons()
             return True
         except Exception:
@@ -1256,7 +1289,15 @@ class PreviewMixin:
             return False
         import shutil
 
-        shutil.copy2(source, destination)
+        try:
+            target = Path(destination)
+            if target.exists() and target.samefile(source):
+                self.statusBar().showMessage("目标就是当前原件，无需另存。", 4000)
+                return True
+            shutil.copy2(source, target)
+        except (OSError, shutil.Error):
+            QMessageBox.warning(self, "下载失败", "未能保存原件，请检查目标位置及磁盘空间后重试。")
+            return False
         self.statusBar().showMessage("原件已下载", 3000)
         return True
 
@@ -1315,9 +1356,10 @@ class PreviewMixin:
         self.preview_focus_dialog = dialog
         if hasattr(self, "_bind_review_shortcuts"):
             self.preview_focus_shortcuts = self._bind_review_shortcuts(dialog)
-            self.preview_focus_workbench_shortcuts = self._bind_review_shortcuts(self.preview_workbench)
-        self._preview_escape_shortcut = QShortcut(QKeySequence("Esc"), dialog)
-        self._preview_escape_shortcut.activated.connect(self._exit_preview_focus_mode)
+            self.preview_focus_workbench_shortcuts = {}
+        else:
+            self._preview_escape_shortcut = QShortcut(QKeySequence("Esc"), dialog)
+            self._preview_escape_shortcut.activated.connect(self._exit_preview_focus_mode)
         dialog.finished.connect(self._preview_focus_finished)
         self.btn_preview_focus.setText("退出全屏")
         dialog.showMaximized()

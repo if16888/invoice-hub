@@ -9,12 +9,57 @@ workbench settings); the light path is unchanged.
 from __future__ import annotations
 
 import os
+import re
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor, QPalette
 
+from .design_tokens import DESIGN_V1_COLORS, DESKTOP_DARK_COLORS
+
 DARK_COLOR_MAP = {
+    "#374151": "#CBCBD3",
+    "#4B5563": "#CBCBD3",
+    "#334155": "#CBCBD3",
+    "#475569": "#CBCBD3",
+    "#64748B": "#B0B0BA",
+    "#6B7280": "#B0B0BA",
+    "#94A3B8": "#A4A4AE",
+    "#6E6E76": "#A4A4AE",
+    "#F5F5F7": "#151518",
+    "#F0F0F3": "#26262C",
+    "#EAEAEF": "#202026",
+    "#EFEFF2": "#202024",
+    "#DCDCE1": "#414147",
+    "#DDE8F7": "#253C59",
+    "#EAF2FC": "#233750",
+    "#E2E2E7": "#3A3A42",
+    "#E8E8ED": "#32323A",
+    "#C7C7CE": "#5C5C65",
+    "#1D1D1F": "#F1F1F4",
+    "#55555D": "#CBCBD3",
+    "#63636A": "#B0B0BA",
+    "#0066CC": "#80B8FF",
+    "#0055AD": "#9AC7FF",
+    "#B8D2EF": "#41648F",
     "#F6F8FB": "#0F1115",
+    "#F1F5F9": "#0F1115",
+    "#EDF2F8": "#131923",
+    "#D7E5FB": "#263D60",
+    "#CBD5E1": "#3A4250",
+    "#E2E8F0": "#2A3038",
+    "#182230": "#E6E8EB",
+    "#101828": "#E6E8EB",
+    "#16803C": "#53CE83",
+    "#15803D": "#72DC9A",
+    "#067647": "#53CE83",
+    "#ABEFC6": "#245C3C",
+    "#B54708": "#FFC078",
+    "#D97706": "#FFD29C",
+    "#FED7AA": "#71501D",
+    "#B42318": "#FF9186",
+    "#DC2626": "#FFA49B",
+    "#B91C1C": "#FF9186",
+    "#FCA5A5": "#743833",
     "#F7F8FA": "#0F1115",
     "#FFFFFF": "#161A20",
     "#F8FAFC": "#1B2027",
@@ -38,6 +83,7 @@ DARK_COLOR_MAP = {
     "#FEF3F2": "#3B1D1D",
     "#FFFAEB": "#3A2E12",
     "#ECFDF3": "#123527",
+    **DESKTOP_DARK_COLORS,
 }
 
 
@@ -51,31 +97,6 @@ def prefers_dark() -> bool:
     if override in {"dark", "light"}:
         return override == "dark"
     return False
-
-
-def dark_stylesheet(base: str) -> str:
-    """Map the canonical light stylesheet literals onto dark surfaces."""
-    stylesheet = base
-    for light, dark in DARK_COLOR_MAP.items():
-        stylesheet = stylesheet.replace(light, dark)
-    return stylesheet
-
-
-def dark_palette() -> QPalette:
-    palette = QPalette()
-    palette.setColor(QPalette.Window, QColor("#0F1115"))
-    palette.setColor(QPalette.WindowText, QColor("#E6E8EB"))
-    palette.setColor(QPalette.Base, QColor("#161A20"))
-    palette.setColor(QPalette.AlternateBase, QColor("#1B2027"))
-    palette.setColor(QPalette.Text, QColor("#E6E8EB"))
-    palette.setColor(QPalette.Button, QColor("#1F252E"))
-    palette.setColor(QPalette.ButtonText, QColor("#E6E8EB"))
-    palette.setColor(QPalette.Highlight, QColor("#5B9BFF"))
-    palette.setColor(QPalette.HighlightedText, QColor("#0F1115"))
-    palette.setColor(QPalette.ToolTipBase, QColor("#1B2027"))
-    palette.setColor(QPalette.ToolTipText, QColor("#E6E8EB"))
-    palette.setColor(QPalette.PlaceholderText, QColor("#98A2B3"))
-    return palette
 
 
 def _stored_dark() -> bool | None:
@@ -97,31 +118,128 @@ def initial_dark() -> bool:
     return stored if stored is not None else prefers_dark()
 
 
-def set_app_theme(app, dark: bool) -> bool:
-    """Apply light/dark at runtime, idempotently.
+# Runtime override set by set_app_theme; None means "follow env/persisted".
+_DARK_ACTIVE: bool | None = None
 
-    The pre-mapping stylesheet and palette are cached on first use so
-    toggling back to light restores the exact originals instead of
-    re-mapping an already-mapped stylesheet.
-    """
-    if app is None:
+
+def _dark_active() -> bool:
+    if _DARK_ACTIVE is not None:
+        return _DARK_ACTIVE
+    return initial_dark()
+
+
+def dark_stylesheet(base: str) -> str:
+    """Map the canonical light stylesheet literals onto dark surfaces."""
+    # One pass also handles lowercase local QSS without remapping a replacement.
+    return re.sub(r"#[0-9a-fA-F]{6}\b", lambda match: DARK_COLOR_MAP.get(
+        match.group().upper(), match.group()), base)
+
+
+class _DarkStyleFilter(QObject):
+    """Theme local and lazily constructed QSS, including baseline reapplications."""
+
+    def eventFilter(self, widget, event):
+        if event.type() in (QEvent.Polish, QEvent.StyleChange) and _dark_active():
+            self.apply(widget)
         return False
+
+    def apply(self, widget):
+        from PySide6.QtWidgets import QWidget
+
+        if not isinstance(widget, QWidget) or getattr(widget, "_dark_style_busy", False):
+            return
+        source = widget.styleSheet()
+        if not source or source == getattr(widget, "_dark_applied_qss", None):
+            return
+        # Remember the pre-theme original so a later runtime switch back to
+        # light can restore it exactly (the color map is many-to-one).
+        if not hasattr(widget, "_ih_light_qss"):
+            widget._ih_light_qss = source
+        previous = getattr(widget, "_dark_applied_qss", "")
+        if previous and source.startswith(previous):
+            themed = previous + dark_stylesheet(source[len(previous):])
+        else:
+            themed = dark_stylesheet(source)
+        widget._dark_applied_qss = themed
+        if themed != source:
+            widget._dark_style_busy = True
+            try:
+                widget.setStyleSheet(themed)
+            finally:
+                widget._dark_style_busy = False
+
+
+
+def dark_palette() -> QPalette:
+    palette = QPalette()
+    roles = {
+        QPalette.Window: "page",
+        QPalette.WindowText: "text",
+        QPalette.Base: "surface",
+        QPalette.AlternateBase: "surface_secondary",
+        QPalette.Text: "text",
+        QPalette.Button: "surface_secondary",
+        QPalette.ButtonText: "text",
+        QPalette.Highlight: "selected",
+        QPalette.HighlightedText: "selected_text",
+        QPalette.ToolTipBase: "surface_secondary",
+        QPalette.ToolTipText: "text",
+        QPalette.PlaceholderText: "placeholder",
+    }
+    for role, token in roles.items():
+        palette.setColor(role, QColor(DESKTOP_DARK_COLORS[DESIGN_V1_COLORS[token]]))
+    return palette
+
+
+def set_app_theme(app, dark: bool) -> bool:
+    """Apply light/dark at runtime; returns True when dark is active.
+
+    Darkening installs the per-widget style filter (which then themes
+    lazily constructed QSS on polish) and sweeps existing widgets.
+    Lightening restores each widget's stored pre-theme stylesheet and the
+    original application stylesheet/palette cached on first use.
+    """
+    global _DARK_ACTIVE
+    _DARK_ACTIVE = bool(dark)
+    if app is None:
+        return bool(dark)
+    from PySide6.QtWidgets import QWidget
+
     base = app.property("_ih_base_stylesheet")
     if base is None:
         base = app.styleSheet()
         app.setProperty("_ih_base_stylesheet", base)
         app.setProperty("_ih_base_palette", QPalette(app.palette()))
-    if dark:
-        if base:
-            app.setStyleSheet(dark_stylesheet(base))
-        app.setPalette(dark_palette())
-    else:
+    app.setProperty("_ih_dark", bool(dark))
+
+    if not dark:
         app.setStyleSheet(base)
         saved_palette = app.property("_ih_base_palette")
         if saved_palette is not None:
             app.setPalette(saved_palette)
-    app.setProperty("_ih_dark", bool(dark))
-    return bool(dark)
+        for window in app.topLevelWidgets():
+            for widget in (window, *window.findChildren(QWidget)):
+                original = getattr(widget, "_ih_light_qss", None)
+                if original is not None and widget.styleSheet() != original:
+                    widget.setStyleSheet(original)
+        return False
+
+    style_filter = getattr(app, "_invoice_hub_dark_style_filter", None)
+    if style_filter is None:
+        style_filter = _DarkStyleFilter(app)
+        app._invoice_hub_dark_style_filter = style_filter
+        app.installEventFilter(style_filter)
+    if base and base != getattr(app, "_dark_applied_qss", None):
+        themed = dark_stylesheet(base)
+        app._dark_applied_qss = themed
+        app._ih_light_qss = base
+        app.setStyleSheet(themed)
+    app.setPalette(dark_palette())
+    for window in app.topLevelWidgets():
+        style_filter.apply(window)
+        for child in window.findChildren(QWidget):
+            style_filter.apply(child)
+    return True
 
 
 def is_dark(app) -> bool:

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from .ui_components import make_button
+from .dialog_shell import apply_dialog_shell, add_dialog_footer
 
 
 class DateRangeDialog(QDialog):
@@ -34,6 +35,8 @@ class DateRangeDialog(QDialog):
         title = QLabel("时间范围", self)
         title.setProperty("class", "DialogTitle")
         layout.addWidget(title)
+        apply_dialog_shell(self, layout, '')
+        self.resize(480, 360)
 
         presets = QHBoxLayout()
         presets.setSpacing(8)
@@ -48,7 +51,7 @@ class DateRangeDialog(QDialog):
         presets.addStretch(1)
         layout.addLayout(presets)
 
-        self.start_date_edit = self._make_date_edit(today.addDays(-30))
+        self.start_date_edit = self._make_date_edit(today.addDays(-29))
         self.end_date_edit = self._make_date_edit(today)
         form = QFormLayout()
         form.setHorizontalSpacing(14)
@@ -81,7 +84,7 @@ class DateRangeDialog(QDialog):
         buttons.button(QDialogButtonBox.Ok).setText("开始重新检查")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        add_dialog_footer(self, layout, buttons)
 
         self.start_date_edit.dateChanged.connect(self._clear_error)
         self.end_date_edit.dateChanged.connect(self._clear_error)
@@ -101,9 +104,9 @@ class DateRangeDialog(QDialog):
 
     def _apply_preset(self, mode: str) -> None:
         if mode == "7d":
-            start = self._today.addDays(-7)
+            start = self._today.addDays(-6)
         elif mode == "30d":
-            start = self._today.addDays(-30)
+            start = self._today.addDays(-29)
         else:
             start = self._today.addMonths(-3)
         self.start_date_edit.setDate(start)

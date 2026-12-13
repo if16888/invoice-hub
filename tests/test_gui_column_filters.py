@@ -92,6 +92,30 @@ class GuiColumnFilterTests(unittest.TestCase):
         window._set_column_filter("invoice_number", {"values": {"INV-B"}})
         self.assertEqual(self._numbers(window), ["INV-B"])
 
+    def test_search_shortcut_replaces_previous_query(self):
+        from PySide6.QtTest import QTest
+
+        window = self._make_window([
+            {"invoice_number": "INV-A"},
+            {"invoice_number": "INV-B"},
+        ])
+        window.show()
+        window._switch_main_page("review")
+        window.activateWindow()
+        self.app.processEvents()
+        window.table.setFocus()
+        for query in ("INV-A", "INV-B"):
+            QTest.keyClick(window, Qt.Key_F, Qt.ControlModifier)
+            self.assertTrue(window.txt_search.hasFocus())
+            self.assertEqual(window.txt_search.selectedText(), window.txt_search.text())
+            QTest.keyClicks(window.txt_search, query)
+            self.assertEqual(window.txt_search.text(), query)
+            for _ in range(120):
+                if self._numbers(window) == [query]:
+                    break
+                QTest.qWait(25)
+            self.assertEqual(self._numbers(window), [query])
+
     def test_date_and_amount_filters(self):
         window = self._make_window([
             {"invoice_number": "LOW", "expense_date": "2026-06-01", "total_amount": "10"},
@@ -211,10 +235,10 @@ class GuiColumnFilterTests(unittest.TestCase):
         self.assertEqual(window.table.item(0, 1).textAlignment(), int(Qt.AlignCenter | Qt.AlignVCenter))
         self.assertEqual(window.table.item(0, 2).textAlignment(), int(Qt.AlignCenter | Qt.AlignVCenter))
         self.assertEqual(window.table.item(0, 3).textAlignment(), int(Qt.AlignRight | Qt.AlignVCenter))
-        self.assertEqual(window.table.item(0, 3).text(), "28.90")
+        self.assertEqual(window.table.item(0, 3).text(), "¥28.90")
         # Invoice numbers are informative text, so keep normal-text contrast
         # instead of the decorative-only #94A3B8 gray.
-        self.assertEqual(window.table.item(0, 5).foreground().color().name(), "#667085")
+        self.assertEqual(window.table.item(0, 5).foreground().color().name(), "#56657a")
 
 
     def test_invoice_record_header_row_exists(self):
@@ -482,7 +506,7 @@ class GuiColumnFilterTests(unittest.TestCase):
             0: 68,
             1: 62,
             2: 86,
-            3: 84,
+            3: 120,
             4: 160,
             5: 178,
         }

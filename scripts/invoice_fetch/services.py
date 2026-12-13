@@ -7,10 +7,12 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import time
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import count
 from pathlib import Path
 from typing import Iterable
 
@@ -27,6 +29,7 @@ from .filename_safety import escape_windows_reserved_stem
 from .mail_fetcher import MailFetcher, MailMessage
 from .attachment_handler import AttachmentHandler, build_managed_attachment_name
 from .invoice_parser import (
+    InvoiceInfo,
     IsolatedInvoiceParser as InvoiceParser,
     InvoiceParser as StructuredInvoiceParser,
     parse_html_body,
@@ -345,17 +348,21 @@ def _safe_local_import_name(path: Path, max_len: int = 80) -> str:
 
 def _copy_local_file_to_staging(src: Path, staging_dir: Path) -> Path:
     staging_dir.mkdir(parents=True, exist_ok=True)
-    dest = staging_dir / _safe_local_import_name(src)
-    if dest.exists():
-        stem = dest.stem
-        ext = dest.suffix
-        for n in range(1, 100):
-            candidate = staging_dir / f"{stem}_{n}{ext}"
-            if not candidate.exists():
-                dest = candidate
-                break
-    shutil.copy2(str(src), str(dest))
-    return dest
+    original = staging_dir / _safe_local_import_name(src)
+    for n in count():
+        dest = original if n == 0 else original.with_name(f"{original.stem}_{n}{original.suffix}")
+        try:
+            output = dest.open("xb")
+        except FileExistsError:
+            continue
+        try:
+            with output, src.open("rb") as source:
+                shutil.copyfileobj(source, output)
+            shutil.copystat(src, dest)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+        return dest
 
 
 def _runtime_relative(path: Path) -> str:
@@ -603,14 +610,19 @@ def _find_matching_invoice_for_evidence(
         if number not in candidates
     )
 
-    # 1. Try exact matches first
-    for invoice_number in candidates:
-        existing = db.find_invoice_by_number(invoice_number)
-        if not existing:
-            continue
-        if is_pending_evidence_invoice(existing):
-            continue
-        return existing, None
+    # 1. An invoice number (especially an older short number) can identify
+    # multiple records. Consider every exact hit before attaching anything.
+    exact_matches = {
+        invoice["id"]: invoice
+        for invoice_number in candidates
+        for invoice in db.find_invoices_by_number(invoice_number)
+        if not is_pending_evidence_invoice(invoice)
+    }
+    if len(exact_matches) == 1:
+        return next(iter(exact_matches.values())), None
+    if exact_matches:
+        # A weaker date/amount match must not resolve conflicting numbers.
+        return None, "multiple_numbers"
 
     # 2. Try conservative transport/taxi matching rules
     # First, gather hints
@@ -1252,6 +1264,16 @@ class LocalImportItemResult:
         }
 
 
+@dataclass(frozen=True)
+class DeferredLocalEvidence:
+    """Evidence recognized during a directory import, ready to match after its invoices."""
+
+    parsed: InvoiceInfo | None
+    file_path: Path
+    source_name: str
+    preserve_source_path: bool
+
+
 def _duplicate_item_result(
     existing: dict,
     source_name: str,
@@ -1307,33 +1329,31 @@ def _import_local_evidence(
     source_name: str,
     categories: dict,
     preserve_source_path: bool = False,
-) -> LocalImportItemResult | None:
+    *,
+    defer: bool = False,
+    cancelled: bool = False,
+) -> LocalImportItemResult | DeferredLocalEvidence | None:
     """Attach strong-matched evidence or retain it as a pending-link record."""
     if not _is_evidence_document(parsed, file_path, source_name):
         return None
+    if defer:
+        return DeferredLocalEvidence(parsed, file_path, source_name, preserve_source_path)
 
-    matching_invoice, match_status = _find_matching_invoice_for_evidence(
-        db,
-        parsed,
-        file_path,
-        source_name=source_name,
-    )
-    if matching_invoice:
-        attached = _attach_evidence_to_invoice(db, matching_invoice, file_path)
-        if not attached and not preserve_source_path and not db.is_registered_evidence_path(file_path, RUNTIME_DIR):
-            try:
-                file_path.unlink()
-            except OSError:
-                pass
-        if attached:
-            return _duplicate_item_result(
-                matching_invoice,
-                source_name,
-                duplicate_kind="evidence_duplicate",
-                parsed=parsed,
-                file_hash=_sha256_file(file_path) if file_path.exists() else "",
-            )
+    # Keep the candidate lookup and association on a single SQLite snapshot.
+    with db.automatic_evidence_transaction():
+        if cancelled:
+            matching_invoice, match_status = None, "cancelled"
         else:
+            matching_invoice, match_status = _find_matching_invoice_for_evidence(
+                db, parsed, file_path, source_name=source_name,
+            )
+        if matching_invoice:
+            attached = _attach_evidence_to_invoice(db, matching_invoice, file_path)
+            if not attached and not preserve_source_path and not db.is_registered_evidence_path(file_path, RUNTIME_DIR):
+                try:
+                    file_path.unlink()
+                except OSError:
+                    pass
             return _duplicate_item_result(
                 matching_invoice,
                 source_name,
@@ -1342,24 +1362,37 @@ def _import_local_evidence(
                 file_hash=_sha256_file(file_path) if file_path.exists() else "",
             )
 
-    parse_note = str(getattr(parsed, "parse_note", "") or "")
-    if match_status == "multiple":
-        note = "疑似滴滴/出租车证明材料，但匹配到多张候选发票，请人工关联"
-        _log.info("  发现多个候选主发票，已保留为待关联证明材料")
-    elif match_status == "unmatched":
-        note = "发现疑似证明材料，但没有唯一匹配的主发票，请人工关联"
-        _log.info("  发现疑似证明材料，但没有唯一匹配的主发票，请人工关联")
-    else:
-        note = f"待关联证明材料: {parse_note or '未匹配到已有发票号码'}"
+        parse_note = str(getattr(parsed, "parse_note", "") or "")
+        if match_status == "cancelled":
+            note = "导入已取消，待关联证明材料，请人工核对"
+        elif match_status == "multiple_numbers":
+            note = "发票号码对应多张候选发票，请核对原件后人工关联证明材料"
+            _log.info("  发现多个号码匹配的主发票，已保留为待关联证明材料")
+        elif match_status == "multiple":
+            note = "疑似滴滴/出租车证明材料，但匹配到多张候选发票，请人工关联"
+            _log.info("  发现多个候选主发票，已保留为待关联证明材料")
+        elif match_status == "unmatched":
+            note = "发现疑似证明材料，但没有唯一匹配的主发票，请人工关联"
+            _log.info("  发现疑似证明材料，但没有唯一匹配的主发票，请人工关联")
+        else:
+            note = f"待关联证明材料: {parse_note or '未匹配到已有发票号码'}"
 
-    return _insert_local_exception(
-        db=db,
-        file_path=file_path,
-        original_name=source_name,
-        note=note,
-        categories=categories,
-        invoice_type="待关联证明材料",
-    )
+        # An existing material may have been explicitly associated before
+        # this import. Keep its identity and registered path intact.
+        registered = db.find_registered_evidence_source(file_path, RUNTIME_DIR)
+        if registered is not None:
+            return _duplicate_item_result(
+                registered, source_name, duplicate_kind="exact_file",
+                file_hash=_sha256_file(file_path) if file_path.exists() else "",
+            )
+        return _insert_local_exception(
+            db=db,
+            file_path=file_path,
+            original_name=source_name,
+            note=note,
+            categories=categories,
+            invoice_type="待关联证明材料",
+        )
 
 
 def _sha256_file(path: Path) -> str:
@@ -1888,7 +1921,9 @@ def _import_local_pdf(
     categories: dict,
     att_dir: Path,
     preserve_source_path: bool = False,
-) -> LocalImportItemResult:
+    *,
+    defer_evidence: bool = False,
+) -> LocalImportItemResult | DeferredLocalEvidence:
     file_hash = _sha256_file(file_path) if file_path.exists() else ""
     existing_by_hash = db.find_invoice_by_file_hash(file_hash, include_deleted=True) if file_hash else None
 
@@ -1900,6 +1935,7 @@ def _import_local_pdf(
         source_name=source_name,
         categories=categories,
         preserve_source_path=preserve_source_path,
+        defer=defer_evidence,
     )
     if evidence_result is not None:
         return evidence_result
@@ -2425,6 +2461,23 @@ def _extract_local_zip(src: Path, att_dir: Path) -> list[Path]:
     ]
 
 
+def _local_import_failure_reason(exc: Exception, *, reading_archive: bool = False) -> str:
+    """Fixed, actionable copy; exception messages may contain private paths."""
+    if isinstance(exc, FileNotFoundError):
+        return "文件不存在或已移动。请确认原文件后重新导入。"
+    if isinstance(exc, PermissionError):
+        return "无法访问文件。请检查权限或关闭占用文件的程序后重试。"
+    if isinstance(exc, zipfile.BadZipFile):
+        return "压缩包损坏或不是有效 ZIP。请重新获取原始压缩包。"
+    if isinstance(exc, sqlite3.Error):
+        return "本地数据库操作失败。请确认数据目录可用后重试。"
+    if isinstance(exc, OSError):
+        return "文件读取或保存失败。请检查原件、数据目录权限和可用空间。"
+    if reading_archive:
+        return "压缩包无法正常展开。请确认压缩包可正常解压且未加密后重新导入。"
+    return "文件处理失败。请确认原件可正常打开，再重新导入。"
+
+
 def _import_local_directory(
     import_dir: str | Path,
     db: InvoiceDB,
@@ -2434,6 +2487,7 @@ def _import_local_directory(
     file_paths=None,
     scan_control: ScanControl | None = None,
     allow_external_file_paths: bool = False,
+    include_desktop_failure_details: bool = False,
 ) -> dict:
     root = Path(import_dir)
     if not root.exists() or not root.is_dir():
@@ -2472,6 +2526,9 @@ def _import_local_directory(
         "skipped": 0,
         "skipped_details": [],
     }
+    # Opt-in only: desktop paths are session data, not CLI/mobile results.
+    if include_desktop_failure_details:
+        stats["failure_details"] = []
 
     # Local import intentionally cancels only between top-level source files.
     # The current source must finish its parser/file/DB operation so its
@@ -2480,8 +2537,28 @@ def _import_local_directory(
         stats["cancelled"] = True
         return stats
 
-    def record_item_result(res: LocalImportItemResult) -> None:
-        if res.status in stats:
+    def record_failure(src: Path, reason: str, error_kind: str = "") -> None:
+        stats["failed"] += 1
+        if include_desktop_failure_details:
+            # Folder imports have a user-selected root. Explicit external
+            # drops do not, so keep the absolute local paths for those files.
+            if file_paths is not None and allow_external_file_paths:
+                source = str(src)
+            else:
+                source = src.relative_to(root).as_posix()
+            stats["failure_details"].append({"source": source, "reason": reason})
+        _log.warning("本地导入失败 %s: %s%s", mask_path(src), reason,
+                     f" ({error_kind})" if error_kind else "")
+
+    deferred_evidence: list[tuple[DeferredLocalEvidence, Path]] = []
+
+    def record_item_result(res: LocalImportItemResult | DeferredLocalEvidence, src: Path) -> None:
+        if isinstance(res, DeferredLocalEvidence):
+            deferred_evidence.append((res, src))
+            return
+        if res.status == "failed":
+            record_failure(src, "文件处理失败。请确认原件可正常打开，再重新导入。")
+        elif res.status in stats:
             stats[res.status] += 1
         else:
             key = res.status + "s" if res.status in ("duplicate", "conflict") else res.status
@@ -2508,6 +2585,7 @@ def _import_local_directory(
             stats["cancelled"] = True
             break
         ext = src.suffix.lower()
+        reading_archive = ext == ".zip"
         try:
             preserve_source_path = _path_is_within(src, runtime_root)
             if preserve_source_path and ("inbox/mobile_upload" in src.as_posix() or "inbox\\mobile_upload" in str(src)):
@@ -2519,25 +2597,28 @@ def _import_local_directory(
                 if discovered > _LOCAL_ZIP_MAX_FILES:
                     stats["archive_members_unprocessed"] += discovered
                     stats["skipped"] += discovered
+                    reason = f"压缩包含 {discovered} 个可处理文件，超过安全上限 {_LOCAL_ZIP_MAX_FILES}，已整包拒绝"
                     stats["skipped_details"].append({
                         "source": src.name,
-                        "reason": f"压缩包含 {discovered} 个可处理文件，超过安全上限 {_LOCAL_ZIP_MAX_FILES}，已整包拒绝",
+                        "reason": reason,
                         "count": discovered,
                     })
-                    raise ValueError(
-                        f"ZIP contains {discovered} supported files; limit is {_LOCAL_ZIP_MAX_FILES}"
-                    )
+                    record_failure(src, reason + "。请拆分压缩包或单独导入其中的文件。")
+                    continue
                 if total_uncompressed > _LOCAL_ZIP_MAX_BYTES:
                     stats["archive_members_unprocessed"] += discovered
                     stats["skipped"] += discovered
+                    reason = "压缩包解压后体积超过 50 MB，已整包拒绝"
                     stats["skipped_details"].append({
                         "source": src.name,
-                        "reason": "压缩包解压后体积超过 50 MB，已整包拒绝",
+                        "reason": reason,
                         "count": discovered,
                     })
-                    raise ValueError("ZIP uncompressed content exceeds 50 MB")
+                    record_failure(src, reason + "。请拆分压缩包或单独导入其中的文件。")
+                    continue
 
                 extracted = _extract_local_zip(src, att_dir)
+                reading_archive = False
                 stats["archive_members_processed"] += len(extracted)
                 unprocessed = max(0, discovered - len(extracted))
                 if unprocessed:
@@ -2553,16 +2634,17 @@ def _import_local_directory(
                     res = _insert_local_exception(
                         db, copied, src.name, "ZIP中未发现可处理 PDF/OFD/图片文件", categories
                     )
-                    record_item_result(res)
+                    record_item_result(res, src)
                     continue
 
                 for extracted_file in extracted:
                     inner_ext = extracted_file.suffix.lower()
                     if inner_ext in {".pdf", ".xml"}:
                         res = _import_local_pdf(
-                            src.name, extracted_file, db, parser, categories, att_dir
+                            src.name, extracted_file, db, parser, categories, att_dir,
+                            defer_evidence=True,
                         )
-                        record_item_result(res)
+                        record_item_result(res, src)
                     elif inner_ext in {".png", ".jpg", ".jpeg", ".heic"}:
                         evidence_result = _import_local_evidence(
                             db=db,
@@ -2571,6 +2653,7 @@ def _import_local_directory(
                             source_name=extracted_file.name,
                             categories=categories,
                             preserve_source_path=True,
+                            defer=True,
                         )
                         if evidence_result is None:
                             res = _insert_local_exception(
@@ -2582,7 +2665,7 @@ def _import_local_directory(
                             )
                         else:
                             res = evidence_result
-                        record_item_result(res)
+                        record_item_result(res, src)
                     else:
                         res = _insert_local_exception(
                             db,
@@ -2591,7 +2674,7 @@ def _import_local_directory(
                             "本地导入暂不支持OFD解析，请人工处理",
                             categories,
                         )
-                        record_item_result(res)
+                        record_item_result(res, src)
                 continue
 
             working_file = src if preserve_source_path else _copy_local_file_to_staging(src, staging_dir)
@@ -2604,8 +2687,9 @@ def _import_local_directory(
                     categories,
                     att_dir,
                     preserve_source_path=preserve_source_path,
+                    defer_evidence=True,
                 )
-                record_item_result(res)
+                record_item_result(res, src)
             elif ext in {".png", ".jpg", ".jpeg", ".heic"}:
                 evidence_result = _import_local_evidence(
                     db=db,
@@ -2614,6 +2698,7 @@ def _import_local_directory(
                     source_name=src.name,
                     categories=categories,
                     preserve_source_path=preserve_source_path,
+                    defer=True,
                 )
                 if evidence_result is None:
                     res = _insert_local_exception(
@@ -2625,7 +2710,7 @@ def _import_local_directory(
                     )
                 else:
                     res = evidence_result
-                record_item_result(res)
+                record_item_result(res, src)
             else:
                 evidence_result = _import_local_evidence(
                     db=db,
@@ -2634,6 +2719,7 @@ def _import_local_directory(
                     source_name=src.name,
                     categories=categories,
                     preserve_source_path=preserve_source_path,
+                    defer=True,
                 )
                 if evidence_result is None:
                     res = _insert_local_exception(
@@ -2643,7 +2729,7 @@ def _import_local_directory(
                     )
                 else:
                     res = evidence_result
-                record_item_result(res)
+                record_item_result(res, src)
         except ScanCancelled:
             # A cancellation surfacing from a source operation must not look
             # like a failed file: keep completed results and stop cleanly.
@@ -2651,12 +2737,31 @@ def _import_local_directory(
             stats["cancelled"] = True
             break
         except Exception as exc:
-            _log.warning("本地导入失败 %s: %s", mask_path(src), exc)
-            stats["failed"] += 1
+            record_failure(src, _local_import_failure_reason(exc, reading_archive=reading_archive), type(exc).__name__)
 
     # Observe a request made while the final source was executing as well.
     # There is no next source to skip, but the caller still needs a neutral
     # partial-result outcome and must not start the export stage.
+    if scan_control is not None and scan_control.cancelled:
+        stats["cancelled"] = True
+
+    # Match after the other files in this batch have been processed. Filename
+    # ordering must not decide which of several same-number invoices gets a
+    # proof. Preserve already encountered evidence when a batch is cancelled.
+    for candidate, src in deferred_evidence:
+        if scan_control is not None and scan_control.cancelled:
+            stats["cancelled"] = True
+        try:
+            result = _import_local_evidence(
+                db, candidate.parsed, candidate.file_path, candidate.source_name,
+                categories, preserve_source_path=candidate.preserve_source_path,
+                cancelled=bool(stats.get("cancelled")),
+            )
+            assert isinstance(result, LocalImportItemResult)
+            record_item_result(result, src)
+        except Exception as exc:
+            record_failure(src, _local_import_failure_reason(exc), type(exc).__name__)
+
     if scan_control is not None and scan_control.cancelled:
         stats["cancelled"] = True
 
@@ -4626,10 +4731,11 @@ def _run_classify(
     still_unknown = db.get_unclassified_emails(mailbox_key=mailbox_key)
     provider = str(ai_cfg.get("provider", "none") or "none").strip().lower()
 
-    from .ai_classifier import is_provider_session_paused
+    from .ai_classifier import is_provider_session_paused, provider_session_pause_reason
     if still_unknown and provider != "none" and is_provider_session_paused(provider):
-        _log.warning("AI 已因鉴权失败暂停，请检查 API Key。")
-        return {"auth_failed": True, "pending_classification": len(still_unknown)}
+        auth_failed = provider_session_pause_reason(provider) == "auth"
+        _log.warning("AI 已因鉴权失败暂停，请检查 API Key。" if auth_failed else "AI 会话已手动暂停，未调用远端服务。")
+        return {"auth_failed": auth_failed, "pending_classification": len(still_unknown), "session_paused": True}
 
     ai_disabled = no_ai or provider in {"", "none", "off", "disabled"}
     if still_unknown and not ai_disabled:
@@ -4813,6 +4919,7 @@ def import_local_directory(
     file_paths: Iterable[str | Path] | None = None,
     scan_control: ScanControl | None = None,
     allow_external_file_paths: bool = False,
+    include_desktop_failure_details: bool = False,
 ) -> dict:
     """Public wrapper to import a local directory of invoices."""
     try:
@@ -4831,6 +4938,8 @@ def import_local_directory(
             }
             if allow_external_file_paths:
                 import_options["allow_external_file_paths"] = True
+            if include_desktop_failure_details:
+                import_options["include_desktop_failure_details"] = True
             stats = _import_local_directory(
                 import_dir=import_dir,
                 db=db,

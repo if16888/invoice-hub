@@ -39,7 +39,8 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from ..review_status import ERROR, TO_REVIEW
-from .design_tokens import DESIGN_V1_COLORS
+from .design_tokens import DESIGN_V1_COLORS, DESIGN_V1_TYPE
+from .icon_provider import IconProvider
 from .date_range_dialog import DateRangeDialog
 from .ui_components import SectionCard, make_badge, make_button
 from .workbench_state import is_keyboard_input_target
@@ -174,10 +175,10 @@ class HciTaskCard(QFrame):
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setMinimumHeight(112)
+        self.setMinimumHeight(96)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setContentsMargins(14, 10, 14, 10)
         layout.setSpacing(6)
 
         self.lbl_title = QLabel(title, self)
@@ -192,45 +193,37 @@ class HciTaskCard(QFrame):
         layout.addStretch(1)
         layout.addWidget(self.lbl_hint)
 
-        self._effective_state = state
         self._apply_state_colors(state)
 
     def _apply_state_colors(self, state: str) -> None:
+        # The card surface is state-independent (transparent, hover/focus
+        # chrome only); urgency lives in the metric label, which set_value
+        # marks empty (muted) at zero. The state argument is retained for
+        # API compatibility with earlier callers.
         colors = DESIGN_V1_COLORS
-        if state == "danger":
-            surface = colors["danger_surface"]
-            border = colors["danger_border"]
-            metric = colors["danger_text"]
-        elif state == "success":
-            surface = colors["success_surface"]
-            border = colors["success_border"]
-            metric = colors["success_text"]
-        elif state == "muted":
-            surface = colors["muted_surface"]
-            border = colors["muted_border"]
-            metric = colors["muted_text"]
-        else:
-            surface = colors["warning_surface"]
-            border = colors["warning_border"]
-            metric = colors["warning_text"]
 
         self.setStyleSheet(
             f"""
             QFrame#HciTaskCard {{
-                background: {surface};
-                border: 1px solid {border};
+                background: transparent;
+                border: 2px solid transparent;
                 border-radius: 10px;
             }}
             QFrame#HciTaskCard:hover {{
-                border: 1px solid {colors["accent_border"]};
+                background: {colors["surface"]};
+                border: 2px solid {colors["accent_border"]};
+            }}
+            QFrame#HciTaskCard:focus {{
+                border: 2px solid {colors["focus_ring"]};
             }}
             QLabel[class="HciTaskMetric"] {{
-                color: {metric};
-                font-size: 22px;
+                color: {colors["text"]};
+                font-size: {DESIGN_V1_TYPE["dashboard_metric"]}px;
                 font-weight: 700;
                 border: none;
                 background: transparent;
             }}
+            QLabel[class="HciTaskMetric"][empty="true"] {{ color: {colors["muted"]}; }}
             QLabel[class="SectionTitle"], QLabel[class="SectionHint"] {{
                 border: none;
                 background: transparent;
@@ -240,15 +233,11 @@ class HciTaskCard(QFrame):
 
     def set_value(self, value: int | str, hint: str | None = None) -> None:
         self.lbl_value.setText(str(value))
+        self.lbl_value.setProperty("empty", str(value).strip() in {"0", "—", ""})
+        _repolish(self.lbl_value)
+        self.setAccessibleName(f"{self.lbl_title.text()}：{value}")
         if hint is not None:
             self.lbl_hint.setText(hint)
-        # A zero count is "nothing to do", not an alarm: render the card in
-        # the muted palette so color still encodes urgency, and only repaint
-        # the card stylesheet when the effective state actually changes.
-        effective = "muted" if value == 0 else self.state
-        if effective != self._effective_state:
-            self._effective_state = effective
-            self._apply_state_colors(effective)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
@@ -446,7 +435,7 @@ def _sync_dashboard_hci(window, metrics=None) -> None:
     button = getattr(window, "btn_hci_continue_tasks", None)
     if button is not None:
         count = counts["to_review"]
-        button.setText(f"继续处理 {count} 张" if count else "查看审核工作台")
+        button.setText("继续审核" if count else "查看审核工作台")
         button.setEnabled(True)
 
     badge = getattr(window, "lbl_hci_task_total", None)
@@ -461,16 +450,10 @@ def _sync_dashboard_hci(window, metrics=None) -> None:
             badge.style().polish(badge)
             badge.update()
 
-    sync_hint = getattr(window, "lbl_overview_recent_imports", None)
-    if sync_hint is not None:
-        sync_hint.setText("默认“同步新邮件”只检查上次同步之后的新邮件。")
-
     health = getattr(window, "lbl_overview_health", None)
     if health is not None:
         health.setText(
-            f"可导出 {counts['export_ready']} 组 · "
-            f"缺证明 {counts['missing_evidence']} 张 · "
-            f"异常 {counts['parse_error']} 张。"
+            f"可导出 {counts['export_ready']} 组" if counts['export_ready'] else "当前还没有可直接导出的报销组。"
         )
 
 
@@ -525,8 +508,8 @@ def apply_dashboard_hci_v1(page: QWidget | None) -> None:
         return
 
     page.setProperty("hciV1DashboardApplied", True)
-    header.set_title("今天需要处理什么")
-    header.set_subtitle("把待确认、缺材料和异常集中处理；完成后再准备报销。")
+    header.set_title("今日工作台")
+    header.set_subtitle("")
 
     old_summary = getattr(window, "overview_summary_strip", None)
     if old_summary is not None:
@@ -535,20 +518,26 @@ def apply_dashboard_hci_v1(page: QWidget | None) -> None:
     task_host = QFrame(host)
     task_host.setObjectName("HciDashboardTaskHost")
     task_layout = QVBoxLayout(task_host)
-    task_layout.setContentsMargins(0, 0, 0, 0)
+    task_layout.setContentsMargins(12, 8, 12, 12)
     task_layout.setSpacing(10)
 
     action_row = QHBoxLayout()
     action_row.setContentsMargins(0, 0, 0, 0)
     action_row.setSpacing(8)
+    queue_title = QLabel("发票待办")
+    queue_title.setProperty("class", "SectionTitle")
+    action_row.addWidget(queue_title)
     action_row.addStretch(1)
+    layout.removeWidget(window.lbl_overview_month_total)
+    action_row.addWidget(window.lbl_overview_month_total)
     window.lbl_hci_task_total = make_badge("—", variant="warning")
+    window.lbl_hci_task_total.hide()
     window.btn_hci_continue_tasks = make_button("继续处理", variant="primary")
     window.btn_hci_continue_tasks.clicked.connect(
         lambda: _switch_to_review(window, TO_REVIEW, continuous=True)
     )
     action_row.addWidget(window.lbl_hci_task_total)
-    action_row.addWidget(window.btn_hci_continue_tasks)
+    header.title_row.addWidget(window.btn_hci_continue_tasks)
     task_layout.addLayout(action_row)
 
     cards_row = ResponsiveTaskCardRow(task_host)
@@ -575,31 +564,59 @@ def apply_dashboard_hci_v1(page: QWidget | None) -> None:
     left_card = _section_ancestor(getattr(window, "lbl_overview_recent_imports", None))
     if left_card is not None:
         left_card.set_title("收集与同步")
-        left_card.set_hint("平时只同步新邮件；需要找回历史记录时再选择重新检查。")
+        left_card.set_hint("")
         old_review = getattr(window, "btn_overview_continue_review", None)
         if old_review is not None:
             old_review.hide()
 
-        sync_row = QHBoxLayout()
-        sync_row.setContentsMargins(0, 0, 0, 0)
-        sync_row.setSpacing(8)
-        # Secondary on purpose: the page's single primary action is
-        # "继续处理 N 张" (COMPONENT_GUIDE one-primary-per-page rule).
+        def open_source(source: str) -> None:
+            window._switch_main_page("imports")
+            window._set_import_source_selected(source)
         btn_sync = make_button("同步新邮件", variant="secondary")
         btn_sync.clicked.connect(lambda: _open_import_sync(window, recheck=False))
         btn_recheck = make_button("重新检查", variant="secondary")
         btn_recheck.clicked.connect(lambda: _open_import_sync(window, recheck=True))
-        sync_row.addWidget(btn_sync)
-        sync_row.addWidget(btn_recheck)
-        sync_row.addStretch(1)
-        left_card.body_layout.addLayout(sync_row)
+        btn_local = make_button("选择文件夹", variant="ghost")
+        btn_local.clicked.connect(lambda: open_source("local"))
+        btn_mobile = make_button("打开扫码", variant="ghost")
+        btn_mobile.clicked.connect(lambda: open_source("mobile"))
+
+        window.lbl_overview_recent_imports.hide()
+        window.lbl_overview_next_actions.hide()
+        for glyph, label, hint, actions in (
+            ("mail", "邮箱", "默认只同步新邮件", (btn_sync, btn_recheck)),
+            ("local_file", "本地文件", "选择文件夹或拖入票据", (btn_local,)),
+            ("mobile", "手机扫码", "在同一局域网上传原件或证明", (btn_mobile,)),
+        ):
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            icon = QLabel()
+            icon.setObjectName("WorkbenchBrandIcon")
+            icon.setFixedSize(32, 32)
+            icon.setAlignment(Qt.AlignCenter)
+            icon.setPixmap(IconProvider.icon(glyph).pixmap(18, 18))
+            row.addWidget(icon)
+            copy = QVBoxLayout()
+            copy.setSpacing(2)
+            heading = QLabel(label)
+            heading.setProperty("role", "strong")
+            copy.addWidget(heading)
+            description = QLabel(hint)
+            description.setWordWrap(True)
+            description.setProperty("role", "caption")
+            copy.addWidget(description)
+            row.addLayout(copy, 1)
+            for action in actions:
+                row.addWidget(action)
+            left_card.body_layout.addLayout(row)
+        window.btn_hci_dashboard_import = btn_local
         window.btn_hci_dashboard_sync = btn_sync
         window.btn_hci_dashboard_recheck = btn_recheck
 
     right_card = _section_ancestor(getattr(window, "lbl_overview_health", None))
     if right_card is not None:
-        right_card.set_title("即将报销")
-        right_card.set_hint("先看是否存在阻塞项，再进入报销组与导出。")
+        right_card.set_title("准备报销")
+        right_card.set_hint("")
         # The legacy export-hint label below repeats the same counts the
         # HCI health line above it already reports; hide the duplicate.
         export_hint = getattr(window, "lbl_overview_export_hint", None)
@@ -612,8 +629,8 @@ def apply_dashboard_hci_v1(page: QWidget | None) -> None:
 
     activity = getattr(window, "overview_activity_card", None)
     if activity is not None:
-        activity.set_title("当前概况")
-        activity.set_hint("保留最近的导入、审核和导出活动，方便快速确认刚刚发生了什么。")
+        activity.set_title("最近导入")
+        activity.set_hint("")
 
     _install_dashboard_refresh(window)
     _sync_dashboard_hci(window)
@@ -673,6 +690,8 @@ def _enter_hci_continuous_review(window) -> None:
             header.lbl_title.text(),
             header.lbl_subtitle.text(),
         )
+        window._hci_review_header_max_height = header.maximumHeight()
+        header.setMaximumHeight(16777215)
         header.set_title("连续审核")
         header.set_subtitle("把列表暂时退到后台，减少视线跳转；一张正常票只需一次确认。")
 
@@ -724,6 +743,7 @@ def _exit_hci_continuous_review(window) -> None:
         else:
             header.set_title("发票审核")
             header.set_subtitle("逐张确认原件、状态和报销组，处理完成后再进入导出。")
+        header.setMaximumHeight(getattr(window, "_hci_review_header_max_height", 16777215))
 
     upper = getattr(window, "left_upper_widget", None)
     filter_bar = getattr(window, "filter_bar_widget", None)
@@ -1110,7 +1130,7 @@ def apply_import_hci_v1(page: QWidget | None) -> None:
 
     recent = getattr(window, "import_mail_recent_card", None)
     if recent is not None:
-        recent.set_title("同步结果")
+        recent.set_title("本次运行")
         recent.set_hint("同步结束后会说明检查范围、找到多少票据，以及下一步可以做什么。")
         review_result = make_button("去审核", variant="primary")
         review_result.clicked.connect(
@@ -1173,7 +1193,7 @@ def _sync_dashboard_closure(window) -> None:
     next_actions = getattr(window, "lbl_overview_next_actions", None)
     if next_actions is not None:
         next_actions.setText(
-            "普通同步不会重复处理已有邮件；误删记录或需要重新识别历史附件时，使用“重新检查”。"
+            "误删记录或需要重新识别旧附件时，使用“重新检查”。"
         )
 
 

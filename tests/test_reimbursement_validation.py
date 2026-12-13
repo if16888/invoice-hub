@@ -12,10 +12,24 @@ from scripts.invoice_fetch.reimbursement import (
     amount_total,
     buyer_warning,
     compact_buyer_warning,
+    format_currency_amount,
 )
 
 
 class ReimbursementValidationTests(unittest.TestCase):
+    def test_invoice_amount_display_keeps_currency_zero_and_unknown_values(self):
+        for amount, currency, expected in (
+            ("78.5", "USD", "USD 78.50"),
+            ("1,234.50", "eur", "EUR 1234.50"),
+            (0, "USD", "USD 0.00"),
+            (None, "USD", "USD —"),
+            ("", "CNY", "¥—"),
+            ("10", "人民币", "¥10.00"),
+            ("10", None, "¥10.00"),
+        ):
+            with self.subTest(amount=amount, currency=currency):
+                self.assertEqual(format_currency_amount(amount, currency), expected)
+
     def test_amount_total_rejects_non_finite_values(self):
         from decimal import Decimal
 
@@ -111,6 +125,26 @@ class ReimbursementValidationTests(unittest.TestCase):
             wb.close()
             del ws, wb
             gc.collect()
+
+
+class CurrencyTotalsTests(unittest.TestCase):
+    def test_known_currencies_are_not_added_together(self):
+        from scripts.invoice_fetch.reimbursement import currency_total
+        self.assertEqual(currency_total([{"total_amount": "10", "currency": "USD"},
+            {"total_amount": "20", "currency": "RMB"}]), "¥20.00 / USD 10.00")
+
+    def test_empty_and_invalid_totals_keep_safe_zero_display(self):
+        from scripts.invoice_fetch.reimbursement import currency_total
+        self.assertEqual(currency_total([{"total_amount": "NaN"}]), "¥0.00")
+        self.assertEqual(currency_total([]), "¥0.00")
+
+
+class EvidenceCurrencyTotalsTests(unittest.TestCase):
+    def test_formatted_total_excludes_evidence_from_count_and_money(self):
+        from scripts.invoice_fetch.reimbursement import format_amount_total
+        rows = [{"total_amount": "20", "currency": "CNY"}, {"total_amount": "10", "currency": "USD"},
+                {"total_amount": "800", "record_role": "evidence", "currency": "CNY"}]
+        self.assertEqual(format_amount_total(rows), "2 张｜合计 ¥20.00 / USD 10.00")
 
 
 if __name__ == "__main__":

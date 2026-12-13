@@ -54,7 +54,7 @@ QMenu::separator {
 # P1-21: every product value below is derived from the single Design v1
 # authority in design_tokens; styles.py only keeps compatible names.
 SIDEBAR_EXPANDED_WIDTH = DESIGN_V1_METRICS["sidebar_width"]
-SIDEBAR_COLLAPSED_WIDTH = 56
+SIDEBAR_COLLAPSED_WIDTH = DESIGN_V1_METRICS["sidebar_compact_width"]
 PAGE_MARGIN = DESIGN_V1_METRICS["page_margin"]
 PAGE_HEADER_HEIGHT = 54
 SECTION_GAP = DESIGN_V1_METRICS["section_gap"]
@@ -1366,7 +1366,7 @@ QLabel.StatusBadge[variant="info"] {
     border: 1px solid #BFDBFE;
 }
 QLabel.StatusBadge[variant="muted"] {
-    background-color: #F3F4F6;
+    background-color: __MUTED_BADGE_SURFACE__;
     color: #4B5563;
     border: 1px solid #E5E7EB;
 }
@@ -1996,6 +1996,12 @@ QLabel#InvoiceTableStatsLabel {
 # The legacy QSS uses literal colors/metrics for its static rules. These tables
 # are the single render step that binds them to the Design v1 token values.
 _LITERAL_TOKEN_SUBSTITUTIONS: tuple[tuple[str, str], ...] = (
+    ("#374151", "text_secondary"),
+    ("#4B5563", "text_secondary"),
+    ("#334155", "text_secondary"),
+    ("#475569", "text_secondary"),
+    ("#64748B", "text_muted"),
+    ("#6B7280", "text_muted"),
     ("#F6F8FB", "app_background"),
     ("#FFFFFF", "surface_primary"),
     ("#F8FAFC", "surface_secondary"),
@@ -2093,6 +2099,9 @@ def build_app_stylesheet() -> str:
             placeholder,
             str(DESIGN_V1_BUYER_WARNING[key]),
         )
+    stylesheet = stylesheet.replace(
+        "__MUTED_BADGE_SURFACE__", DESIGN_V1_COLORS["muted_surface"]
+    )
     return stylesheet + _focus_ring_stylesheet() + _scrollbar_stylesheet()
 
 
@@ -2293,7 +2302,7 @@ QFrame[class="ChecklistRow"] QLabel[class="ChecklistValue"][state="muted"] {{
 def build_canonical_application_stylesheet() -> str:
     """Build the full application QSS from the Design v1 token authority."""
     apply_legacy_color_tokens(COLOR_TOKENS)
-    core_qss = build_app_stylesheet()
+    core_qss = build_app_stylesheet() + "\n" + BASELINE_QSS
     try:
         from .ui import build_qss
 
@@ -2304,7 +2313,7 @@ def build_canonical_application_stylesheet() -> str:
     # Keep late imports of APP_STYLESHEET aligned with the same authority.
     global APP_STYLESHEET
     APP_STYLESHEET = core_qss
-    return core_qss + "\n" + BASELINE_QSS
+    return core_qss
 
 
 def apply_global_design_baseline(page: QWidget) -> None:

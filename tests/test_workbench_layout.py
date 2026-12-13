@@ -141,9 +141,7 @@ class TestWorkbenchShellIntegration(unittest.TestCase):
                 window.show()
                 window.resize(1920, 1080)
                 QApplication.processEvents()
-                # P1-4: the detail pane is elastic from 320px, independently of
-                # the legacy metric token, so assert the reviewed minimum.
-                self.assertGreaterEqual(window._detail_panel.minimumWidth(), 320)
+                self.assertGreaterEqual(window._detail_panel.minimumWidth(), 294)
                 self.assertLessEqual(window._detail_panel.maximumWidth(), 420)
             finally:
                 self._close_window(window)
@@ -154,13 +152,15 @@ class TestWorkbenchShellIntegration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             window = self._make_window(td)
             try:
+                window.db.insert_invoice({"invoice_number": "SHELL-001", "total_amount": "1.00"})
+                window._load_invoices()
                 window.show()
                 window.resize(1920, 1080)
                 QApplication.processEvents()
 
                 self.assertTrue(window.workbench_nav.isVisible())
                 self.assertEqual(window.workbench_nav.objectName(), "WorkbenchNav")
-                self.assertIn(window.workbench_nav.minimumWidth(), (56, 208))  # P1-21: sidebar_width token
+                self.assertIn(window.workbench_nav.minimumWidth(), (64, 208))  # P1-21: sidebar_width token
 
                 self.assertTrue(window.workbench_top_toolbar.isVisible())
                 self.assertEqual(window.workbench_top_toolbar.objectName(), "WorkbenchTopToolbar")
@@ -168,10 +168,10 @@ class TestWorkbenchShellIntegration(unittest.TestCase):
                 self.assertIn("Ctrl + F", window.txt_search.placeholderText())
                 self.assertNotEqual(window.btn_import_local.property("emphasis"), "primary")
                 self.assertFalse(window.btn_mobile_upload.isVisible())
-                # HIG review P0-2: keep the cross-workflow actions visible
-                # but demoted to compact 34px toolbar controls.
-                self.assertTrue(window.btn_scan_email.isVisible())
-                self.assertTrue(window.btn_toolbar_export.isVisible())
+                # Cross-workflow actions remain in More and the sidebar so
+                # the review toolbar can prioritize search and invoice work.
+                self.assertTrue(window.btn_scan_email.isHidden())
+                self.assertTrue(window.btn_toolbar_export.isHidden())
                 self.assertTrue(window.btn_import_local.property("reviewCrossWorkflowActionCompact"))
                 self.assertTrue(window.btn_scan_email.property("reviewCrossWorkflowActionCompact"))
                 self.assertTrue(window.btn_toolbar_export.property("reviewCrossWorkflowActionCompact"))
@@ -232,7 +232,7 @@ class TestWorkbenchShellIntegration(unittest.TestCase):
                 window._apply_workbench_metrics(1920, 1080)
                 window.workbench_nav_buttons["export"].click()
                 QApplication.processEvents()
-                self.assertEqual(window.workbench_nav.width(), 56)
+                self.assertEqual(window.workbench_nav.width(), 64)
                 self.assertEqual(
                     [key for key in selectable if window.workbench_nav_buttons[key].isChecked()],
                     ["export"],
@@ -369,11 +369,11 @@ class TestWorkbenchShellIntegration(unittest.TestCase):
                 self.assertEqual(window.workbench_nav_buttons["review"].text(), "发票审核")
                 self.assertTrue(window.btn_collapse_nav.isVisible())
 
-                # Click collapse: should collapse to 52px
+                # Click collapse: should collapse to 64px
                 window.btn_collapse_nav.click()
                 QApplication.processEvents()
                 settings.sync()
-                self.assertEqual(window.workbench_nav.maximumWidth(), 56)
+                self.assertEqual(window.workbench_nav.maximumWidth(), 64)
                 self.assertEqual(window.workbench_nav_buttons["review"].text(), "")
                 self.assertTrue(settings.value("nav_collapsed_manual", False, type=bool))
 

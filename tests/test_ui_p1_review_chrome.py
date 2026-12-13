@@ -41,10 +41,12 @@ class ReviewChromeTests(unittest.TestCase):
                 search = window.txt_search
                 self.assertGreaterEqual(search.minimumWidth(), 280)
                 self.assertLessEqual(search.maximumWidth(), 320)
-                self.assertTrue(window.btn_scan_email.isVisible())
-                self.assertTrue(window.btn_toolbar_export.isVisible())
+                self.assertTrue(window.btn_scan_email.isHidden())
+                self.assertTrue(window.btn_toolbar_export.isHidden())
                 self.assertTrue(window.btn_import_local.isHidden())
                 self.assertIn(window.action_import_local, window.more_menu.actions())
+                self.assertIn(window.action_scan_email, window.more_menu.actions())
+                self.assertIn(window.action_toolbar_export, window.more_menu.actions())
             finally:
                 window.db.close()
                 window.hide()
@@ -63,7 +65,7 @@ class ReviewChromeTests(unittest.TestCase):
                 detail = window._detail_panel
                 self.assertEqual(detail.minimumWidth(), DETAIL_MIN_WIDTH)
                 self.assertEqual(detail.maximumWidth(), DETAIL_MAX_WIDTH)
-                self.assertEqual((DETAIL_MIN_WIDTH, DETAIL_MAX_WIDTH), (320, 420))
+                self.assertEqual((DETAIL_MIN_WIDTH, DETAIL_MAX_WIDTH), (294, 420))
                 sizes = window.main_splitter.sizes()
                 if len(sizes) > 1 and sizes[1] > 0:
                     self.assertLessEqual(sizes[1], DETAIL_MAX_WIDTH)

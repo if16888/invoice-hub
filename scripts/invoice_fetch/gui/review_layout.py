@@ -50,7 +50,7 @@ from .ui_components import ElidedTextLabel, fit_button_to_content, make_button
 from .workbench_layout import clamp_vertical_split
 
 
-DETAIL_MIN_WIDTH = 320
+DETAIL_MIN_WIDTH = DESIGN_V1_METRICS["review_detail_compact_width"]
 DETAIL_MAX_WIDTH = 420
 COLLAPSED_NAV_THRESHOLD = 96
 COLLAPSED_DETAIL_BONUS = 48
@@ -64,13 +64,10 @@ def _nav_is_collapsed(window) -> bool:
 
 
 def _base_detail_width(window, available: int) -> int:
-    """Return the normal detail width before applying the collapsed-rail bonus."""
-    window_width = max(0, int(window.width()))
-    if window_width <= COMPACT_DESKTOP_MAX_WIDTH or available <= 1160:
-        return 352
-    if window_width <= 1440 or available <= 1280:
-        return 380
-    return 400
+    """Select the design's inspector width for the current workspace."""
+    if window.width() <= 1200 or available <= 1060:
+        return DESIGN_V1_METRICS["review_detail_compact_width"]
+    return DESIGN_V1_METRICS["review_detail_width"]
 
 
 def _target_detail_width(window) -> int:
@@ -231,7 +228,7 @@ SELLER_MAX_WIDTH = 320
 INVOICE_NUMBER_DEFAULT_WIDTH = 190
 INVOICE_NUMBER_MIN_WIDTH = 178
 
-RECORD_MIN_HEIGHT = 260
+RECORD_MIN_HEIGHT = 200
 RECORD_MAX_HEIGHT = 480
 PREVIEW_MIN_HEIGHT = 200
 
@@ -293,6 +290,8 @@ def _apply_initial_vertical_sizes(splitter: QSplitter, requested_sizes: list[int
         RECORD_MIN_HEIGHT + PREVIEW_MIN_HEIGHT,
     )
     requested_record = requested_sizes[0] if requested_sizes else 320
+    if splitter.window().height() <= 720 and not getattr(splitter.window(), "_restored_left_splitter_sizes", None):
+        requested_record = RECORD_MIN_HEIGHT
     record, preview = clamp_vertical_split(
         total,
         requested_record,
@@ -340,7 +339,7 @@ def _install_real_vertical_splitter(window) -> None:
     splitter.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     # app.py historically fixed the list pane to 276 px. Restore the approved
-    # 260-480 px adjustable range and preserve at least 240 px for preview.
+    # 200-480 px adjustable range and preserve the shared preview minimum.
     upper.setMinimumHeight(RECORD_MIN_HEIGHT)
     upper.setMaximumHeight(RECORD_MAX_HEIGHT)
     upper.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -424,25 +423,39 @@ def _install_table_remainder_contract(window) -> None:
         window._adjusting_review_columns = True
         try:
             viewport_width = max(0, table.viewport().width())
-            compact = viewport_width < 720
-            # Keep assignment confirmation before the long identifier when
-            # native font minimums exceed the remaining compact width.
+            compact = viewport_width < 790
+            # The target group is visible in the toolbar. Keep date and
+            # currency available for ticket verification on compact desktops.
             claim_visual = header.visualIndex(6)
             number_visual = header.visualIndex(INVOICE_NUMBER_COLUMN)
             if compact and claim_visual > number_visual:
                 header.moveSection(claim_visual, number_visual)
             elif not compact and claim_visual < number_visual:
                 header.moveSection(claim_visual, number_visual)
-            # Tiered hiding, mirrored in app._adjust_review_columns_for_viewport:
-            # date first, then claim, and the completeness column last.
-            table.setColumnHidden(2, viewport_width < 720)
-            table.setColumnHidden(6, viewport_width < 560)
-            table.setColumnHidden(1, viewport_width < 480)
+            table.setColumnHidden(1, viewport_width < 640)
+            table.setColumnHidden(2, False)
+            table.setColumnWidth(3, max(120, table.columnWidth(3)))
             if compact:
-                other_width = sum(table.columnWidth(index) for index in range(table.columnCount())
-                                  if index != SELLER_COLUMN and not table.isColumnHidden(index))
-                table.setColumnWidth(SELLER_COLUMN, max(120, viewport_width - other_width))
+                # Keep the last model column visible so native row selection
+                # includes the whole row. Long names/numbers can elide here.
+                table.setColumnWidth(6, 64)
+                table.setColumnWidth(2, 90)
+                fixed_width = sum(
+                    table.columnWidth(index)
+                    for index in range(table.columnCount())
+                    if index not in (SELLER_COLUMN, INVOICE_NUMBER_COLUMN)
+                    and not table.isColumnHidden(index)
+                )
+                flexible_width = max(0, viewport_width - fixed_width)
+                seller_minimum = min(120, max(80, flexible_width - 96))
+                invoice_width = min(
+                    max(96, min(140, viewport_width // 5)),
+                    max(96, flexible_width - seller_minimum),
+                )
+                table.setColumnWidth(INVOICE_NUMBER_COLUMN, invoice_width)
+                table.setColumnWidth(SELLER_COLUMN, max(seller_minimum, flexible_width - invoice_width))
                 return
+            table.setColumnWidth(6, max(96, table.columnWidth(6)))
             seller_width = max(
                 SELLER_MIN_WIDTH,
                 min(SELLER_MAX_WIDTH, table.columnWidth(SELLER_COLUMN)),
@@ -531,9 +544,9 @@ def install_review_vertical_workspace(page: QWidget) -> None:
 # ── Review workspace baseline (merged from review_workspace_baseline) ──
 FILTER_CARD_MIN_WIDTH = 108
 FILTER_CARD_MAX_WIDTH = 156
-WORKSPACE_DETAIL_MIN_WIDTH = 320
+WORKSPACE_DETAIL_MIN_WIDTH = DETAIL_MIN_WIDTH
 WORKSPACE_DETAIL_MAX_WIDTH = 420
-REVIEW_ROW_HEIGHT = 28
+REVIEW_ROW_HEIGHT = DESIGN_V1_METRICS["review_row_height"]
 
 
 def _normalize_filter_cards(window) -> None:
@@ -661,7 +674,7 @@ _CROSS_WORKFLOW_BUTTONS = (
 
 
 def _compact_cross_workflow_actions(window) -> None:
-    """Keep Import/Scan/Export available but demoted inside the review toolbar."""
+    """Keep cross-workflow actions in More and leave space for the review task."""
     toolbar = getattr(window, "workbench_top_toolbar", None)
     toolbar_layout = toolbar.layout() if toolbar is not None else None
 
@@ -674,11 +687,7 @@ def _compact_cross_workflow_actions(window) -> None:
         button.setMinimumWidth(0)
         button.setMaximumWidth(120)
         button.setFocusPolicy(Qt.StrongFocus)
-        if attr == "btn_import_local":
-            # P1-1: import is discoverable from the More menu, not the bar.
-            button.hide()
-        else:
-            button.show()
+        button.hide()
 
     more = getattr(window, "btn_more", None)
     if more is not None:
@@ -690,7 +699,7 @@ def _compact_cross_workflow_actions(window) -> None:
 
     search = getattr(window, "txt_search", None)
     if search is not None:
-        search.setPlaceholderText("搜索发票号 / 销售方 / 购买方 / 金额    Ctrl + F")
+        search.setPlaceholderText("搜索票号、销售方或金额   Ctrl + F")
         search.setAccessibleName("搜索发票")
 
     if toolbar_layout is not None:
@@ -707,8 +716,9 @@ def _compact_review_header(window) -> None:
     if header is None or not isValid(header):
         return
     header.setVisible(True)
+    header.set_subtitle("")
     header.setMinimumHeight(0)
-    header.setMaximumHeight(46)
+    header.setMaximumHeight(32)
     layout = header.layout()
     if layout is not None:
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1031,7 +1041,7 @@ def _rebuild_claim_section(window) -> None:
     layout.setContentsMargins(12, 12, 12, 12)
     layout.setSpacing(10)
 
-    title = QLabel("当前报销组", section)
+    title = QLabel("此票归属", section)
     title.setProperty("class", "SectionTitle")
     layout.addWidget(title)
 
@@ -1062,7 +1072,7 @@ def _rebuild_claim_section(window) -> None:
         layout.addLayout(reason_action_row)
 
     detail.lbl_claim_total.setParent(section)
-    detail.lbl_claim_total.setWordWrap(False)
+    detail.lbl_claim_total.setWordWrap(True)
     detail.lbl_claim_total.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
     layout.addWidget(detail.lbl_claim_total)
 
@@ -1246,7 +1256,7 @@ def sync_review_feedback_state(window) -> None:
     detail.lbl_sum_date.setToolTip(expense_date)
 
     detail.lbl_core_date.set_value(expense_date or "—")
-    detail.lbl_core_amount.set_value(detail._format_amount_display(amount))
+    detail.lbl_core_amount.set_value(detail._format_amount_display(amount, invoice.get("currency")))
     detail.lbl_core_seller.set_value(seller or "—")
     detail.lbl_core_buyer.set_value(buyer or "—")
 
@@ -1337,6 +1347,8 @@ class ReimbursementTitleDialog(QDialog):
         form.addRow("纳税人识别号", self.txt_tax_id)
         form.addRow("", self.chk_strict)
         root.addLayout(form)
+        from .dialog_form import style_dialog_form
+        style_dialog_form(self, root, form, '')
 
         footer = QHBoxLayout()
         footer.addStretch(1)
@@ -1346,7 +1358,8 @@ class ReimbursementTitleDialog(QDialog):
         save.clicked.connect(self._accept_if_valid)
         footer.addWidget(cancel)
         footer.addWidget(save)
-        root.addLayout(footer)
+        from .dialog_shell import add_dialog_footer
+        add_dialog_footer(self, root, footer)
 
     def _accept_if_valid(self) -> None:
         if self.chk_strict.isChecked() and not self.txt_buyer_name.text().strip():
@@ -1475,7 +1488,7 @@ def _clarify_review_toolbar(window) -> None:
         scan_button.setText("扫描邮箱")
         scan_button.setToolTip("扫描已配置邮箱中的新发票")
         scan_button.setAccessibleName("扫描邮箱")
-        scan_button.show()
+        scan_button.hide()
         _set_compact_button(scan_button, 88, 108)
     scan_action = getattr(window, "action_scan_email", None)
     if scan_action is not None:
@@ -1521,8 +1534,7 @@ def _compact_status_filters(window) -> None:
 
     advanced = getattr(window, "btn_advanced_filter", None)
     if advanced is not None:
-        advanced.hide()
-        advanced.setToolTip("字段筛选已移到表格列标题")
+        advanced.setToolTip("筛选资料、购买方与报销状态")
 
     reset = getattr(window, "btn_reset_filters", None)
     if reset is not None:
@@ -1840,26 +1852,6 @@ def apply_review_attachment_action_fix(page: QWidget | None) -> None:
 ReviewStage = tuple[str, Callable[[QWidget], None]]
 
 
-def _apply_visual_language_v11(page: QWidget) -> None:
-    """Apply the shared v1.1 visual language to the page's real window.
-
-    The merged stage receives the review page widget, while the sidebar and
-    the status segmented control live on the main window. Resolve the window
-    first (mirroring the retired ``apply_design_system_v11`` semantics) so
-    the production assembly keeps styling the navigation and the filter bar
-    instead of silently no-opping on the unmounted page.
-    """
-    from .page_layouts import apply_sidebar_visual_language
-
-    if page is None or not isValid(page):
-        return
-    window = page.window()
-    if window is None or not isValid(window):
-        return
-    apply_sidebar_visual_language(window)
-    apply_review_status_segmented_control(window)
-
-
 REVIEW_BASELINE_STAGES: tuple[ReviewStage, ...] = (
     ("workspace_baseline", apply_review_workspace_baseline),
     ("toolbar_and_filters", apply_review_toolbar_filter_fixes),
@@ -1875,9 +1867,10 @@ REVIEW_BASELINE_STAGES: tuple[ReviewStage, ...] = (
     # cross-workflow buttons or expand the buyer warning again.
     ("task_ownership", apply_design_v1_review_task_closure),
     # Keep the established Design System contract: visual language is the final
-    # Review baseline stage. Sidebar and segmented control are applied to the
-    # page's window, not to the page widget itself.
-    ("visual_language_v11", _apply_visual_language_v11),
+    # Review baseline stage. The sidebar half of the visual language is
+    # applied by page_layouts' deferred window hook; this stage owns the
+    # segmented control on the page's real window.
+    ("visual_language_v11", lambda page: apply_review_status_segmented_control(page.window())),
 )
 
 
@@ -2042,25 +2035,25 @@ def _status_segment_stylesheet() -> str:
     metrics = DESIGN_V1_METRICS
     return f"""
 QFrame#CompactStatCard {{
-    min-height: {metrics['segmented_item_height']}px;
-    max-height: {metrics['segmented_item_height']}px;
+    min-width: 0px;
+    padding: 0px;
+    min-height: {metrics['segmented_item_height'] - 4}px;
+    max-height: {metrics['segmented_item_height'] - 4}px;
     background-color: transparent;
-    border: none;
+    border: 2px solid transparent;
     border-radius: {metrics['radius_medium']}px;
 }}
 QFrame#CompactStatCard:hover {{
     background-color: {colors['surface']};
-    border: none;
 }}
 QFrame#CompactStatCard:focus {{
     background-color: {colors['surface']};
-    border: none;
+    border-color: {colors['focus_ring']};
     outline: 0;
 }}
 QFrame#CompactStatCard[selected="true"],
 QFrame#CompactStatCard[selected="true"]:focus {{
-    background-color: {colors['selected']};
-    border: none;
+    background-color: {colors['surface']};
     outline: 0;
 }}
 QFrame#CompactStatCard QLabel[class="CompactStatCardTitle"] {{
@@ -2075,8 +2068,8 @@ QFrame#CompactStatCard QLabel[class="CompactStatCardValue"] {{
 }}
 QFrame#CompactStatCard[selected="true"] QLabel[class="CompactStatCardTitle"],
 QFrame#CompactStatCard[selected="true"] QLabel[class="CompactStatCardValue"] {{
-    color: {colors['accent_hover']};
-    font-weight: 700;
+    color: {colors['text']};
+    font-weight: 600;
 }}
 """
 
@@ -2181,6 +2174,12 @@ def apply_review_status_segmented_control(window) -> None:
         layout.setContentsMargins(inset, inset, inset, inset)
         layout.setSpacing(metrics["segmented_item_gap"])
 
+    segment = getattr(window, "status_segment_control", None)
+    if segment is not None and isValid(segment):
+        segment.setFixedHeight(metrics["segmented_item_height"])
+        if segment.layout() is not None:
+            segment.layout().setContentsMargins(0, 0, 0, 0)
+            segment.layout().setSpacing(metrics["segmented_item_gap"])
     segment_qss = _status_segment_stylesheet()
     for status, card in cards.items():
         if card is None or not isValid(card):
@@ -2191,8 +2190,8 @@ def apply_review_status_segmented_control(window) -> None:
         card.setStyleSheet(segment_qss)
         card_layout = card.layout()
         if card_layout is not None:
-            card_layout.setContentsMargins(10, 0, 10, 0)
-            card_layout.setSpacing(5)
+            card_layout.setContentsMargins(4, 0, 4, 0)
+            card_layout.setSpacing(3)
         title = getattr(card, "_lbl_title", None)
         value = getattr(card, "_lbl_value", None)
         if title is not None:
@@ -2200,5 +2199,7 @@ def apply_review_status_segmented_control(window) -> None:
         if value is not None:
             value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         _repolish(card)
+    if segment is not None:
+        segment.refresh_geometry()
     _install_review_filter_state_contract(window)
     _repolish(bar)
