@@ -194,6 +194,16 @@ class HciTaskCard(QFrame):
         layout.addWidget(self.lbl_hint)
 
         self._apply_state_colors(state)
+        # The stylesheet gives the metric a 30px font, but the label's
+        # height hint was computed with the default font, so the layout
+        # squeezed the digits (30px tall for a 44px font) and clipped their
+        # bottom. Anchor the value to its real font height and give the card
+        # room for title + metric + hint.
+        self.lbl_value.ensurePolished()
+        self.lbl_value.setMinimumHeight(self.lbl_value.fontMetrics().height())
+        self.ensurePolished()
+        self.layout().activate()
+        self.setMinimumHeight(max(96, self.layout().sizeHint().height()))
 
     def _apply_state_colors(self, state: str) -> None:
         # The card surface is state-independent (transparent, hover/focus
