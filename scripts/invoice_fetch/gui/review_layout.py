@@ -1000,7 +1000,7 @@ def _rebuild_review_actions(window) -> None:
         button_font.setPixelSize(12)
         button.setFont(button_font)
         row_layout.addWidget(button, 3)
-    detail.btn_inline_more.setFixedSize(40, 36)
+    detail.btn_inline_more.setFixedSize(32, 32)
     row_layout.addWidget(detail.btn_inline_more, 0)
 
     old_layout.addWidget(row, 1)

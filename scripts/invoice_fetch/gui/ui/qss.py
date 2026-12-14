@@ -71,12 +71,15 @@ def build_qss() -> str:
     QFrame#ImportSourceSelector QFrame[selected="true"] QLabel {{ font-weight: 600; }}
     QToolButton#ExportPassedChecks {{
         text-align: left;
-        padding: 2px 6px;
+        padding: 0 4px;
         border: 2px solid transparent;
         border-radius: {Theme.RADIUS_SM}px;
         color: {Theme.BLUE};
         background: transparent;
+        min-height: 24px;
+        max-height: 24px;
     }}
+    QToolButton#ExportPassedChecks:hover {{ background-color: {Theme.BLUE_BG}; color: {Theme.BLUE}; }}
     QToolButton#ExportPassedChecks:focus {{ border-color: {Theme.FOCUS_RING}; }}
     QToolButton#WorkbenchTopIconButton::menu-indicator {{ image: none; width: 0; }}
     QFrame#WorkbenchTopToolbar {{
@@ -280,9 +283,13 @@ def build_qss() -> str:
     QPushButton[variant="toolbar"] {{
         min-height: {Theme.TOOLBAR_CONTROL_HEIGHT - 2 * Theme.FOCUS_BORDER_WIDTH}px;
         max-height: {Theme.TOOLBAR_CONTROL_HEIGHT - 2 * Theme.FOCUS_BORDER_WIDTH}px;
-        border-radius: {Theme.RADIUS_SM}px;
-        padding: 0 11px;
-        font-size: {Theme.TYPE_SECONDARY}px;
+        border-radius: {Theme.RADIUS_CONTROL}px;
+        padding: 0 13px;
+        font-size: {Theme.TYPE_BODY}px;
+    }}
+    /* Icon-only actions keep a square 32px target with no text padding. */
+    QPushButton[iconOnly="true"] {{
+        padding: 0;
     }}
     QPushButton:pressed {{ background-color: {Theme.BG_CANVAS}; }}
     QPushButton[variant="primary"]:pressed {{ background-color: {Theme.BLUE_HOVER}; }}

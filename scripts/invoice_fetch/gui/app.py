@@ -1696,8 +1696,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             return
         target_layout.addWidget(log_widget)
 
-    def _make_menu_action(self, text: str, icon_id, handler, tooltip: str = "") -> QAction:
-        action = QAction(self.style().standardIcon(icon_id), text, self)
+    def _make_menu_action(self, text: str, icon_name: str, handler, tooltip: str = "") -> QAction:
+        action = QAction(IconProvider.icon(icon_name), text, self)
         action.setObjectName("action_" + text.lower().replace(" ", "_"))
         action.setToolTip(tooltip or text)
         action.triggered.connect(handler)
@@ -1943,14 +1943,14 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_import_local = make_button("导入", variant="toolbar")
         self.import_menu = QMenu(self)
         self.action_import_local = self._make_menu_action(
-            "本地文件导入", QStyle.SP_DialogOpenButton, self._import_local_clicked,
+            "本地文件导入", "local_file", self._import_local_clicked,
             "选择文件夹，或将 PDF、OFD、XML、图片和 ZIP 文件拖入窗口导入"
         )
         self.action_import_mobile = self._make_menu_action(
-            "扫码上传", QStyle.SP_ArrowUp, self._mobile_upload_clicked, "进入导入中心并选择手机扫码"
+            "扫码上传", "mobile", self._mobile_upload_clicked, "进入导入中心并选择手机扫码"
         )
         self.action_import_mail = self._make_menu_action(
-            "邮箱导入", QStyle.SP_MessageBoxInformation, lambda: self._switch_main_page("imports", sub_tab=2), "进入邮箱导入页并查看账号与最近扫描结果"
+            "邮箱导入", "mail", lambda: self._switch_main_page("imports", sub_tab=2), "进入邮箱导入页并查看账号与最近扫描结果"
         )
         self.import_menu.addAction(self.action_import_local)
         self.import_menu.addAction(self.action_import_mobile)
@@ -1980,14 +1980,14 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_more = make_button("更多  ▼", variant="toolbar")
         self.btn_toolbar_help = QToolButton(self.workbench_top_toolbar)
         self.btn_toolbar_help.setObjectName("WorkbenchTopIconButton")
-        self.btn_toolbar_help.setIcon(self.style().standardIcon(QStyle.SP_MessageBoxQuestion))
+        self.btn_toolbar_help.setIcon(IconProvider.icon("help"))
         self.btn_toolbar_help.setToolTip(self._toolbar_icon_tooltips["help"])
         self.btn_toolbar_help.clicked.connect(self._show_about_dialog)
         self.btn_toolbar_help.hide()
 
         self.btn_toolbar_notify = QToolButton(self.workbench_top_toolbar)
         self.btn_toolbar_notify.setObjectName("WorkbenchTopIconButton")
-        self.btn_toolbar_notify.setIcon(self.style().standardIcon(QStyle.SP_MessageBoxInformation))
+        self.btn_toolbar_notify.setIcon(IconProvider.icon("info"))
         self.btn_toolbar_notify.setToolTip(self._toolbar_icon_tooltips["notify"])
         self.btn_toolbar_notify.clicked.connect(self._toggle_log)
         self.btn_toolbar_notify.hide()
@@ -2002,39 +2002,39 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         self.action_soft_duplicate_review = self._make_menu_action(
             "无票号疑似重复复核",
-            QStyle.SP_MessageBoxWarning,
+            "warning",
             self._open_soft_duplicate_review,
             "复核无票号但疑似重复的记录",
         )
         self.action_refresh = self._make_menu_action(
-            "刷新数据", QStyle.SP_BrowserReload, self._manual_refresh, "刷新当前发票列表"
+            "刷新数据", "refresh", self._manual_refresh, "刷新当前发票列表"
         )
         self.action_mobile_upload = self._make_menu_action(
-            "扫码上传", QStyle.SP_ArrowUp, self._mobile_upload_clicked, "进入导入中心并选择手机扫码"
+            "扫码上传", "mobile", self._mobile_upload_clicked, "进入导入中心并选择手机扫码"
         )
         self.action_scan_email = self._make_menu_action(
-            "邮箱同步", QStyle.SP_MessageBoxInformation, self._scan_email_clicked, "同步配置邮箱中的发票"
+            "邮箱同步", "mail", self._scan_email_clicked, "同步配置邮箱中的发票"
         )
         self.action_toolbar_export = self._make_menu_action(
-            "导出当前视图", QStyle.SP_DialogSaveButton, self._show_export_page, "进入批量导出页并选择导出范围"
+            "导出当前视图", "export", self._show_export_page, "进入批量导出页并选择导出范围"
         )
         self.action_runtime = self._make_menu_action(
-            "打开数据目录", QStyle.SP_DirOpenIcon, self._open_runtime_dir, "打开本地运行数据目录"
+            "打开数据目录", "local_file", self._open_runtime_dir, "打开本地运行数据目录"
         )
         self.action_exports = self._make_menu_action(
-            "打开导出目录", QStyle.SP_DriveHDIcon, self._open_exports_directory, "打开本地导出目录"
+            "打开导出目录", "export", self._open_exports_directory, "打开本地导出目录"
         )
         self.action_logs = self._make_menu_action(
-            "打开日志目录", QStyle.SP_FileDialogDetailedView, self._open_logs_directory, "打开本地日志目录"
+            "打开日志目录", "info", self._open_logs_directory, "打开本地日志目录"
         )
         self.action_copy_diag = self._make_menu_action(
-            "复制诊断信息", QStyle.SP_FileDialogInfoView, self._copy_diagnostic_info, "复制脱敏诊断信息"
+            "复制诊断信息", "copy", self._copy_diagnostic_info, "复制脱敏诊断信息"
         )
         self.action_export_diag = self._make_menu_action(
-            "导出脱敏诊断包", QStyle.SP_DialogSaveButton, self._export_diagnostics_package, "导出可用于反馈的脱敏诊断包"
+            "导出脱敏诊断包", "download", self._export_diagnostics_package, "导出可用于反馈的脱敏诊断包"
         )
         self.action_github_issues = self._make_menu_action(
-            "打开 GitHub Issues", QStyle.SP_MessageBoxQuestion, self._open_github_issues, "打开公开 Issue 反馈入口"
+            "打开 GitHub Issues", "help", self._open_github_issues, "打开公开 Issue 反馈入口"
         )
         self.more_menu.addAction(self.action_refresh)
         self.more_menu.addAction(self.action_soft_duplicate_review)
@@ -2215,7 +2215,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         record_header_layout.addWidget(self.lbl_record_selection)
         self.btn_review_batch_menu = QToolButton(self.record_header)
         self.btn_review_batch_menu.setText("批量操作")
-        self.btn_review_batch_menu.setFixedHeight(24)
+        self.btn_review_batch_menu.setFixedHeight(28)
         self.btn_review_batch_menu.setToolTip("区分已加载记录和全部筛选结果；批量通过会跳过异常记录")
         self.btn_review_batch_menu.setPopupMode(QToolButton.InstantPopup)
         self.review_batch_menu = QMenu(self.btn_review_batch_menu)
@@ -2235,12 +2235,14 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         # Continuous review was only reachable from inside the batch menu
         # (and from the dashboard), so reviewers working in the list view
         # never discovered the progress/shortcut mode. Keep a visible
-        # secondary entry next to the batch menu; the menu item stays.
-        self.btn_continuous_review = make_button(
-            "连续审核", variant="secondary", tooltip="逐张审核：暂时隐藏列表队列，显示进度与快捷键",
-        )
-        self.btn_continuous_review.setMinimumHeight(28)
-        self.btn_continuous_review.setMaximumHeight(32)
+        # entry next to the batch menu; the menu item stays. It shares the
+        # record-header's quiet 28px text-button style so the row reads as
+        # one consistent action group.
+        self.btn_continuous_review = QToolButton(self.record_header)
+        self.btn_continuous_review.setText("连续审核")
+        self.btn_continuous_review.setFixedHeight(28)
+        self.btn_continuous_review.setToolTip("逐张审核：暂时隐藏列表队列，显示进度与快捷键")
+        self.btn_continuous_review.setAccessibleName("连续审核")
         self.btn_continuous_review.clicked.connect(self._start_continuous_review)
         record_header_layout.addWidget(self.btn_continuous_review)
         self.btn_toggle_review_detail = QToolButton(self.record_header)

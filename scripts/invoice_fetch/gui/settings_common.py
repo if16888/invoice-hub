@@ -208,14 +208,9 @@ def _polish_page_header(window) -> None:
     header = getattr(window, "settings_header", None)
     if header is None:
         return
-    if hasattr(header, "lbl_title"):
-        header.lbl_title.setStyleSheet(
-            f"color: {_TEXT_PRIMARY}; font-size: 22px; font-weight: 600;"
-        )
-    if hasattr(header, "lbl_hint"):
-        header.lbl_hint.setStyleSheet(
-            f"color: {_TEXT_SECONDARY}; font-size: 13px; font-weight: 400;"
-        )
+    # The shared PageHeader classes (PageTitle / PageSubtitle) already own
+    # color, size and weight through the canonical stylesheet; keep no
+    # per-page inline overrides so every first-level page title matches.
 
 
 def _install_settings_styles(settings_tabs: QWidget) -> None:

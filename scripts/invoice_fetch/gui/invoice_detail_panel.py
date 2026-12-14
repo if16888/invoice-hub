@@ -53,7 +53,7 @@ from PySide6.QtWidgets import (
 
 
 
-from PySide6.QtCore import Qt, QEvent, Signal
+from PySide6.QtCore import Qt, QEvent, QSize, Signal
 
 
 
@@ -61,6 +61,7 @@ from PySide6.QtGui import QFont
 
 
 
+from .icon_provider import IconProvider
 from .ui_components import ElidedValueLabel, StatusLine, make_button, make_badge, build_action_cluster
 
 
@@ -2936,8 +2937,11 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-        self.btn_inline_more = make_button("⋯", variant="ghost")
-        self.btn_inline_more.setFixedSize(40, 38)
+        self.btn_inline_more = make_button("", variant="ghost")
+        self.btn_inline_more.setProperty("iconOnly", True)
+        self.btn_inline_more.setIcon(IconProvider.icon("more"))
+        self.btn_inline_more.setIconSize(QSize(16, 16))
+        self.btn_inline_more.setFixedSize(32, 32)
         self.btn_inline_more.setToolTip("更多发票操作")
         self.btn_inline_more.setAccessibleName("更多发票操作")
 
