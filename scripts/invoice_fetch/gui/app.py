@@ -2823,11 +2823,16 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         feedback_layout = QHBoxLayout(self.claim_assignment_feedback)
         feedback_layout.setContentsMargins(0, 0, 0, 0)
         self.lbl_claim_assignment_feedback = ElidedTextLabel("", self.claim_assignment_feedback)
-        self.lbl_claim_assignment_feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        # Bound the message and keep the undo action next to it: stretching
+        # the label pushed 撤销归组 to the far-right corner of the window,
+        # far away from the "已加入：…" text it relates to.
+        self.lbl_claim_assignment_feedback.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        self.lbl_claim_assignment_feedback.setMaximumWidth(360)
         self.btn_undo_claim_assignment = make_button("撤销归组", variant="ghost")
         self.btn_undo_claim_assignment.clicked.connect(self._undo_claim_assignment)
-        feedback_layout.addWidget(self.lbl_claim_assignment_feedback, 1)
+        feedback_layout.addWidget(self.lbl_claim_assignment_feedback)
         feedback_layout.addWidget(self.btn_undo_claim_assignment)
+        feedback_layout.addStretch(1)
         self.statusBar().addWidget(self.claim_assignment_feedback, 1)
         self.claim_assignment_feedback.hide()
 
