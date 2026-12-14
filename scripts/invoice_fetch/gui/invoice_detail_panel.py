@@ -2815,7 +2815,7 @@ class InvoiceDetailPanel(QWidget):
 
 
         self.inline_review_layout.setSpacing(10)
-        self.btn_app = make_button("通过并下一张", variant="primary", tooltip="通过后自动进入下一张 · 快捷键：Enter")
+        self.btn_app = make_button("通过", variant="primary", tooltip="通过后自动进入下一张 · 快捷键：Enter")
         self.btn_app.setFixedHeight(38)
         self.btn_app.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
@@ -2825,9 +2825,8 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-        # The approve label ("通过并下一张") is the longest in the row; it
-        # gets double stretch share (see setStretch below) so its text
-        # never clips at minimum panel widths.
+        # The approve button keeps the larger stretch share so the row
+        # stays balanced at compact panel widths.
         self.inline_review_layout.addWidget(self.btn_app, 2)
 
 
