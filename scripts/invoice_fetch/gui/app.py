@@ -10323,7 +10323,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         issues = getattr(self, "_export_issue_ids", {})
         for key, button in self.export_fix_buttons.items():
             count = len(issues.get(key, ()))
-            button.setText(f"处理 {count} 张")
+            # The row already shows the count in its value column; repeating
+            # it here produced "待处理 2 张（不导出） 处理 2 张". Keep the
+            # action verb short and carry the count in tooltip/accessible
+            # name instead.
+            button.setText("去处理")
+            button.setToolTip(f"在审核页查看这 {count} 张记录")
             button.setAccessibleName(f"处理{button.parentWidget().lbl_label.text()}，{count} 张")
             button.setVisible(count > 0)
         self.btn_export_business_issues.setVisible(bool(issues.get("business")))
