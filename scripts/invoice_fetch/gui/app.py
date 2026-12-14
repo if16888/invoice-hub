@@ -4561,11 +4561,19 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         if not claims:
             self.export_empty_state.setVisible(True)
-            self.export_invoices_card.setVisible(False)
-            self.export_integrity_card.setVisible(False)
+            # Keep the three-column workflow skeleton: hiding the two
+            # claim-dependent cards left two thirds of the page blank on
+            # first run. They stay visible as compact placeholders that
+            # explain what will appear here.
+            self.export_invoices_card.setVisible(True)
+            self.export_integrity_card.setVisible(True)
+            self.export_invoices_card.set_hint("新建或选择报销组后，这里显示组内发票。")
+            self.export_integrity_card.set_hint("选择报销组后，这里显示导出前的完整性检查。")
             self.export_summary_strip.set_metric("ready", "无报销组")
             if hasattr(self, "export_group_list"):
                 self.export_group_list.setVisible(False)
+            if hasattr(self, "export_invoice_list"):
+                self.export_invoice_list.setVisible(False)
             # A worker's first step is creating a claim, not picking invoices:
             # hide claim-dependent actions and promote the only valid action.
             for attr in (
@@ -4596,7 +4604,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 self.lbl_export_action_hint.setText("先在审核页关联报销组，完整性检查才会生效。")
             if hasattr(self, "export_invoice_list"):
                 self.export_invoice_list.clear()
-                self.lbl_export_invoice_meta.setText("当前未选择报销组。")
+                self.lbl_export_invoice_meta.setText("新建或选择报销组后，这里显示组内发票。")
             self.btn_run_export_page.setEnabled(False)
             return
         if hasattr(self, "export_group_list"):
@@ -4604,6 +4612,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.export_empty_state.setVisible(False)
         self.export_invoices_card.setVisible(True)
         self.export_integrity_card.setVisible(True)
+        self.export_invoices_card.set_hint("双击记录可回到审核页核对原件，悬停查看完整内容。")
+        self.export_integrity_card.set_hint("确认导出范围，处理检查项后即可生成报销包。")
+        if hasattr(self, "export_invoice_list"):
+            self.export_invoice_list.setVisible(True)
         for attr in (
             "btn_export_choose_invoices",
             "btn_mark_claim_reimbursed",
