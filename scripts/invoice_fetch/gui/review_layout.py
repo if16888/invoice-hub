@@ -967,24 +967,33 @@ def _rebuild_review_actions(window) -> None:
     row.setProperty("class", "ReviewActionRow")
     row_layout = QHBoxLayout(row)
     row_layout.setContentsMargins(0, 0, 0, 0)
-    row_layout.setSpacing(8)
+    row_layout.setSpacing(6)
 
     # Decisions must be visible together. A stacked primary action wastes a
     # full row and separates the three mutually-exclusive choices.
+    # The row's total sizeHint width exceeds the narrowest panel widths, so
+    # the deficit used to land on the widest button and clip its label at
+    # both edges. Uniform 12px type in this row (vs 13px app-wide) plus the
+    # tighter spacing keeps the summed hints inside the minimum panel;
+    # the 6:3:3 split then gives the longest label the leftover width.
     detail.btn_app.setMinimumWidth(0)
     detail.btn_app.setMaximumWidth(16777215)
     detail.btn_app.setFixedHeight(36)
     detail.btn_app.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
     font = detail.btn_app.font()
     font.setBold(True)
+    font.setPixelSize(12)
     detail.btn_app.setFont(font)
-    row_layout.addWidget(detail.btn_app, 4)
+    row_layout.addWidget(detail.btn_app, 6)
 
     for button in (detail.btn_ign, detail.btn_err):
         button.setMinimumWidth(0)
         button.setMaximumWidth(16777215)
         button.setFixedHeight(36)
         button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        button_font = button.font()
+        button_font.setPixelSize(12)
+        button.setFont(button_font)
         row_layout.addWidget(button, 3)
     detail.btn_inline_more.setFixedSize(40, 36)
     row_layout.addWidget(detail.btn_inline_more, 0)
@@ -1148,14 +1157,7 @@ def _install_seller_tooltip_sync(window) -> None:
     _sync_seller_tooltips(window)
 
 
-def _show_shortcut_popup(window) -> None:
-    popup = window.shortcut_disclosure
-    button = window.btn_shortcut_help
-    if popup.isVisible():
-        popup.hide()
-        return
-
-    popup.set_expanded(False)
+def _position_shortcut_popup(window, popup, button) -> None:
     popup.adjustSize()
     anchor = button.mapToGlobal(QPoint(0, 0))
     popup_size = popup.sizeHint()
@@ -1167,6 +1169,19 @@ def _show_shortcut_popup(window) -> None:
         x = max(available.left() + 8, min(x, available.right() - popup_size.width() - 8))
         y = max(available.top() + 8, min(y, available.bottom() - popup_size.height() - 8))
     popup.move(x, y)
+
+
+def _show_shortcut_popup(window) -> None:
+    popup = window.shortcut_disclosure
+    button = window.btn_shortcut_help
+    if popup.isVisible():
+        popup.hide()
+        return
+
+    # Preserve the persisted expanded state: forcing collapse here made the
+    # secondary shortcuts unreachable, since the popup itself now owns the
+    # expand toggle and repositions via expand_toggled.
+    _position_shortcut_popup(window, popup, button)
     popup.show()
     popup.raise_()
 
@@ -1190,6 +1205,9 @@ def _normalize_help_entry(window) -> None:
     except (RuntimeError, TypeError):
         pass
     button.clicked.connect(lambda _checked=False: _show_shortcut_popup(window))
+    popup.expand_toggled.connect(
+        lambda _expanded: _position_shortcut_popup(window, popup, button)
+    )
     window._show_shortcut_help_popup = lambda: _show_shortcut_popup(window)
 
 

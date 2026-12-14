@@ -1766,7 +1766,7 @@ def _upload_page(session: MobileUploadSession) -> str:
     h1 { margin:0; font-size:24px; line-height:1.2; letter-spacing:-.02em; }
     .host-line { margin-top:5px; color:var(--muted); font-size:14px; overflow-wrap:anywhere; }
     .host-line strong { color:#334155; font-weight:650; }
-    .session-meta { display:flex; flex-wrap:wrap; gap:5px 12px; margin-top:9px; color:#94a3b8; font-size:11px; }
+    .session-meta { display:flex; flex-wrap:wrap; gap:5px 12px; margin-top:9px; color:#55677d; font-size:11px; }
     .surface { margin-bottom:12px; padding:14px; background:var(--surface); border:1px solid var(--line); border-radius:14px; box-shadow:0 2px 8px rgba(15,23,42,.035); }
     h2 { margin:0; font-size:16px; line-height:1.3; }
     .section-note { margin:5px 0 11px; color:var(--muted); font-size:12px; }
