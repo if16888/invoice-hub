@@ -582,6 +582,11 @@ def _normalize_workspace_geometry(window) -> None:
     table = getattr(window, "table", None)
     if table is not None:
         table.setTextElideMode(Qt.ElideRight)
+        # Single-line rows: with word wrap left at its default, narrow
+        # columns (seller at 1024px, the 64px claim column) wrapped into two
+        # lines inside the fixed 28–32px row height, producing inconsistent,
+        # cramped rows. Elide instead; full text stays in the row tooltip.
+        table.setWordWrap(False)
         table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         table.setAlternatingRowColors(True)
