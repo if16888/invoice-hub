@@ -21,10 +21,19 @@ class BatchReviewBar(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
+        summary_row = QHBoxLayout()
+        summary_row.setSpacing(6)
         self.summary = QLabel(self)
         self.summary.setWordWrap(True)
         self.summary.setProperty("role", "status")
-        layout.addWidget(self.summary)
+        summary_row.addWidget(self.summary, 1)
+        # Sharing lives on the summary row: a lone button on its own row
+        # read as an orphaned action and cost table height on small windows.
+        self.evidence = AppButton("共享证明材料", parent=self)
+        self.evidence.setMinimumWidth(0)
+        self.evidence.clicked.connect(self.evidence_requested.emit)
+        summary_row.addWidget(self.evidence, 0)
+        layout.addLayout(summary_row)
         actions = QHBoxLayout()
         actions.setSpacing(6)
         self.approve = AppButton("通过所选", variant="primary", parent=self)
@@ -37,12 +46,6 @@ class BatchReviewBar(QFrame):
             button.clicked.connect(lambda checked=False, target=signal: target.emit())
             actions.addWidget(button)
         layout.addLayout(actions)
-        sharing = QHBoxLayout()
-        self.evidence = AppButton("共享证明材料", parent=self)
-        self.evidence.clicked.connect(self.evidence_requested.emit)
-        sharing.addWidget(self.evidence)
-        sharing.addStretch(1)
-        layout.addLayout(sharing)
         self.hide()
 
     def set_selection(self, count: int, amounts: str) -> None:

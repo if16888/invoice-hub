@@ -503,6 +503,9 @@ class SingleTaskMailboxDialog(QDialog):
     def _show_server_options(self, expanded):
         self.mailbox_form.setRowVisible(self.txt_server, expanded)
         self.mailbox_form.setRowVisible(self.spin_port, expanded)
+        # Chevron makes the disclosure affordance explicit; the full-width
+        # button otherwise reads like a disabled text field.
+        self.btn_server_options.setText("收起服务器设置 ⌃" if expanded else "服务器设置 ⌄")
 
     def _provider_defaults(self, provider: str) -> tuple[str, int]:
         defaults = {
@@ -3518,12 +3521,19 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.overview_state_stack.show_error("无法读取工作台数据", retry=retry)
             for label in self.overview_value_labels.values():
                 label.set_value("—")
-            self.lbl_overview_month_total.setText("本月 —")
+            self.lbl_overview_month_total.setText(f"{datetime.now().month}月 —")
             if performance_trace is not None:
                 performance_trace.finish("error_state", surface="overview")
             return
 
-        self.lbl_overview_month_total.setText(f"本月 {metrics['month_total_text']}")
+        # Name the actual calendar month: the total only counts invoices
+        # whose expense date falls in the current month, which otherwise
+        # reads as a broken zero after importing older months' invoices.
+        current_month = datetime.now().month
+        self.lbl_overview_month_total.setText(f"{current_month}月 {metrics['month_total_text']}")
+        self.lbl_overview_month_total.setToolTip(
+            f"按费用日期统计的 {current_month} 月发票含税总额"
+        )
 
         if metrics["total"] == 0:
             action = make_button("开始导入", variant="primary")

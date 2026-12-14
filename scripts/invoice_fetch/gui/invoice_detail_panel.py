@@ -2815,7 +2815,7 @@ class InvoiceDetailPanel(QWidget):
 
 
         self.inline_review_layout.setSpacing(10)
-        self.btn_app = make_button("通过并下一张", variant="primary", tooltip="通过后自动进入下一张 · 快捷键：Enter")
+        self.btn_app = make_button("通过", variant="primary", tooltip="通过后自动进入下一张 · 快捷键：Enter")
         self.btn_app.setFixedHeight(38)
         self.btn_app.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
@@ -2825,7 +2825,9 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-        self.inline_review_layout.addWidget(self.btn_app)
+        # The approve button keeps the larger stretch share so the row
+        # stays balanced at compact panel widths.
+        self.inline_review_layout.addWidget(self.btn_app, 2)
 
 
 
@@ -2843,7 +2845,7 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-        self.inline_review_layout.addWidget(self.btn_ign)
+        self.inline_review_layout.addWidget(self.btn_ign, 1)
 
 
 
@@ -2862,7 +2864,7 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-        self.inline_review_layout.addWidget(self.btn_err)
+        self.inline_review_layout.addWidget(self.btn_err, 1)
 
 
 
@@ -2935,7 +2937,7 @@ class InvoiceDetailPanel(QWidget):
 
 
         self.btn_inline_more = make_button("⋯", variant="ghost")
-        self.btn_inline_more.setFixedSize(40, 42)
+        self.btn_inline_more.setFixedSize(40, 38)
         self.btn_inline_more.setToolTip("更多发票操作")
         self.btn_inline_more.setAccessibleName("更多发票操作")
 
@@ -2950,7 +2952,9 @@ class InvoiceDetailPanel(QWidget):
 
 
         # Keep the three primary review actions on one row at compact widths.
-        self.inline_review_layout.setStretch(0, 1)
+        # The approve button carries the longest label, so it takes double
+        # share of any extra width (equal shares clipped its text).
+        self.inline_review_layout.setStretch(0, 2)
         self.inline_review_layout.setStretch(1, 1)
         self.inline_review_layout.setStretch(2, 1)
 

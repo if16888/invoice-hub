@@ -109,8 +109,9 @@ class RuntimeReimbursementTests(unittest.TestCase):
             self.assertEqual(metrics['month_total_text'], '¥20.00 / USD 10.00')
             window._switch_main_page('overview')
             window._refresh_overview_page()
-            labels = [label.text() for label in window.findChildren(QLabel) if '本月' in label.text()]
-            self.assertTrue(any('本月 ¥20.00 / USD 10.00' in label for label in labels), labels)
+            month = datetime.now().month
+            labels = [label.text() for label in window.findChildren(QLabel) if f'{month}月' in label.text()]
+            self.assertTrue(any(f'{month}月 ¥20.00 / USD 10.00' in label for label in labels), labels)
 
     def test_completed_and_tax_blocked_claims_are_not_ready(self):
         claims = []

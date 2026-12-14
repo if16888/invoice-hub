@@ -1188,6 +1188,8 @@ if _HAS_QT:
         adjust the panel appearance.  No inline stylesheet is used.
         """
 
+        expand_toggled = Signal(bool)
+
         def __init__(self, parent: QWidget | None = None) -> None:
             super().__init__(parent)
             self.setObjectName("ShortcutDisclosure")
@@ -1211,6 +1213,16 @@ if _HAS_QT:
                 row_layout.addWidget(action_label)
                 layout.addWidget(row)
                 self._rows.append(row)
+            # Visible expand affordance: without it the collapsed panel gave
+            # no hint that eight secondary shortcuts exist at all.
+            self.btn_expand = QPushButton("", self)
+            self.btn_expand.setObjectName("ShortcutExpandButton")
+            self.btn_expand.setMinimumHeight(28)
+            self.btn_expand.setCursor(Qt.PointingHandCursor)
+            self.btn_expand.clicked.connect(
+                lambda: self.set_expanded(not self._expanded)
+            )
+            layout.addWidget(self.btn_expand)
             self._apply_row_visibility()
 
         # ------------------------------------------------------------------
@@ -1223,17 +1235,23 @@ if _HAS_QT:
 
         def set_expanded(self, expanded: bool) -> None:
             """Expand or collapse the shortcut panel."""
-            self._expanded = expanded
-            self.setProperty("expanded", expanded)
+            changed = bool(expanded) != self._expanded
+            self._expanded = bool(expanded)
+            self.setProperty("expanded", self._expanded)
             self._apply_row_visibility()
             self.style().unpolish(self)
             self.style().polish(self)
             self.update()
+            if changed:
+                self.expand_toggled.emit(self._expanded)
 
         def _apply_row_visibility(self) -> None:
             core_count = len(CORE_SHORTCUTS)
             for index, row in enumerate(self._rows):
                 row.setVisible(index < core_count or self._expanded)
+            button = getattr(self, "btn_expand", None)
+            if button is not None:
+                button.setText("收起快捷键 ⌃" if self._expanded else "展开全部快捷键 ⌄")
 
         def visible_shortcuts(self) -> tuple[str, ...]:
             """Return the tuple of shortcut *key* strings currently visible.

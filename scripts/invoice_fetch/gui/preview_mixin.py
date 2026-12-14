@@ -29,6 +29,42 @@ def _runtime_dir_compat():
     app_module = sys.modules.get(f"{__package__}.app")
     return getattr(app_module, "RUNTIME_DIR", RUNTIME_DIR)
 
+
+class PreviewStatusLabel(QLabel):
+    """Wrapped status label whose height always fits its rendered lines.
+
+    QLabel's word-wrap height is computed by the parent layout at a width
+    that can differ from the width the label finally receives (it is
+    centered with a maximum width), so a two-line message could be given
+    one line's height and its lines painted on top of each other. Track the
+    real width and keep the minimum height in sync.
+    """
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+        self.setAlignment(Qt.AlignCenter)
+        self.setProperty("class", "PreviewEmptyState")
+        self.setMaximumWidth(520)
+
+    def _required_height(self) -> int:
+        required = self.heightForWidth(self.width()) if self.width() > 0 else 0
+        return max(required, self.sizeHint().height())
+
+    def _sync_minimum_height(self) -> None:
+        required = self._required_height()
+        if required > 0 and self.minimumHeight() != required:
+            self.setMinimumHeight(required)
+            self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_minimum_height()
+
+    def setText(self, text):  # noqa: N802 - Qt naming
+        super().setText(text)
+        self._sync_minimum_height()
+
 def check_has_qt_pdf() -> bool:
     global HAS_QT_PDF
     if HAS_QT_PDF is None:
@@ -176,11 +212,7 @@ class PreviewMixin:
         empty_layout.setContentsMargins(24, 24, 24, 24)
         empty_layout.setSpacing(12)
         empty_layout.addStretch(1)
-        self.lbl_preview_status = QLabel("请选择一张发票查看原件")
-        self.lbl_preview_status.setAlignment(Qt.AlignCenter)
-        self.lbl_preview_status.setWordWrap(True)
-        self.lbl_preview_status.setProperty("class", "PreviewEmptyState")
-        self.lbl_preview_status.setMaximumWidth(520)
+        self.lbl_preview_status = PreviewStatusLabel("请选择一张发票查看原件")
         empty_layout.addWidget(self.lbl_preview_status, 0, Qt.AlignHCenter)
         self.preview_recovery_row = QWidget(self.preview_empty_page)
         recovery_layout = QHBoxLayout(self.preview_recovery_row)
