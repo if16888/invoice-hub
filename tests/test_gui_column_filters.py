@@ -129,7 +129,7 @@ class GuiColumnFilterTests(unittest.TestCase):
         self.assertEqual(self._numbers(window), ["MID"])
 
 
-    def test_seller_header_right_edge_opens_filter_popup(self):
+    def test_seller_header_left_arrow_opens_filter_popup(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
 
@@ -143,7 +143,7 @@ class GuiColumnFilterTests(unittest.TestCase):
 
         header = window.table.horizontalHeader()
         section = 4
-        marker_x = header.sectionViewportPosition(section) + header.sectionSize(section) - 8
+        marker_x = header.sectionViewportPosition(section) + 8
         QTest.mouseClick(
             header.viewport(),
             Qt.LeftButton,
@@ -156,7 +156,7 @@ class GuiColumnFilterTests(unittest.TestCase):
         self.assertEqual(window._column_filter_popup.key, "seller_name")
         window._column_filter_popup.close()
 
-    def test_right_side_clickable_area_works_for_narrow_columns(self):
+    def test_left_arrow_clickable_area_works_for_narrow_columns(self):
         window = self._make_window([
             {"invoice_number": "FOOD", "category": "餐饮"},
             {"invoice_number": "HOTEL", "category": "住宿"},
@@ -167,8 +167,8 @@ class GuiColumnFilterTests(unittest.TestCase):
         window.table.setColumnWidth(section, 24)
         self.app.processEvents()
         header = window.table.horizontalHeader()
-        right_edge_x = header.sectionViewportPosition(section) + header.sectionSize(section) - 1
-        window._column_filter_header_press_pos = QPoint(right_edge_x, header.height() // 2)
+        left_edge_x = header.sectionViewportPosition(section) + 1
+        window._column_filter_header_press_pos = QPoint(left_edge_x, header.height() // 2)
         window._show_column_filter_popup(section)
         self.app.processEvents()
 
@@ -189,7 +189,7 @@ class GuiColumnFilterTests(unittest.TestCase):
         self.assertIn("已筛选", window.table.horizontalHeaderItem(5).text())
         header = window.table.horizontalHeader()
         window._column_filter_header_press_pos = QPoint(
-            header.sectionViewportPosition(5) + header.sectionSize(5) - 10,
+            header.sectionViewportPosition(5) + 10,
             header.height() // 2,
         )
         window._show_column_filter_popup(5)

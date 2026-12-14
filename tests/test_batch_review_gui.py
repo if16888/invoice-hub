@@ -104,7 +104,9 @@ class BatchReviewGuiTests(unittest.TestCase):
         self.app.processEvents()
         header = self.view.table.horizontalHeader()
         section = 2
-        point = QPoint(header.sectionViewportPosition(section) + header.sectionSize(section) - 8, header.height() // 2)
+        # The filter popup opens from the header's left-edge arrow zone
+        # (where the filter icon is painted), not the right edge.
+        point = QPoint(header.sectionViewportPosition(section) + 8, header.height() // 2)
         self.assertTrue(header.viewport().rect().contains(point))
         self.assertEqual(header.logicalIndexAt(point), section)
         QTest.mouseClick(header.viewport(), Qt.LeftButton, Qt.NoModifier, point)

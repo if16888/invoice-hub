@@ -2,8 +2,8 @@
 
 P2-17: the product keeps one QSS source (styles.build_canonical_application_stylesheet)
 and derives a dark rendering from the same literals. Opt in with
-INVOICE_HUB_THEME=dark (or let the platform color scheme decide once that is
-validated on real devices); the light path is unchanged.
+INVOICE_HUB_THEME=dark or the 外观 setting in 安全与隐私 (persisted in the
+workbench settings); the light path is unchanged.
 """
 
 from __future__ import annotations
@@ -99,6 +99,35 @@ def prefers_dark() -> bool:
     return False
 
 
+def _stored_dark() -> bool | None:
+    """User theme choice persisted from the settings UI, if any."""
+    try:
+        from .workbench_settings import workbench_settings
+
+        settings = workbench_settings()
+        if settings.contains("theme/dark"):
+            return bool(settings.value("theme/dark", False, type=bool))
+    except Exception:
+        return None
+    return None
+
+
+def initial_dark() -> bool:
+    """Startup theme: explicit UI choice wins, then the env opt-in."""
+    stored = _stored_dark()
+    return stored if stored is not None else prefers_dark()
+
+
+# Runtime override set by set_app_theme; None means "follow env/persisted".
+_DARK_ACTIVE: bool | None = None
+
+
+def _dark_active() -> bool:
+    if _DARK_ACTIVE is not None:
+        return _DARK_ACTIVE
+    return initial_dark()
+
+
 def dark_stylesheet(base: str) -> str:
     """Map the canonical light stylesheet literals onto dark surfaces."""
     # One pass also handles lowercase local QSS without remapping a replacement.
@@ -110,7 +139,7 @@ class _DarkStyleFilter(QObject):
     """Theme local and lazily constructed QSS, including baseline reapplications."""
 
     def eventFilter(self, widget, event):
-        if event.type() in (QEvent.Polish, QEvent.StyleChange) and prefers_dark():
+        if event.type() in (QEvent.Polish, QEvent.StyleChange) and _dark_active():
             self.apply(widget)
         return False
 
@@ -122,6 +151,10 @@ class _DarkStyleFilter(QObject):
         source = widget.styleSheet()
         if not source or source == getattr(widget, "_dark_applied_qss", None):
             return
+        # Remember the pre-theme original so a later runtime switch back to
+        # light can restore it exactly (the color map is many-to-one).
+        if not hasattr(widget, "_ih_light_qss"):
+            widget._ih_light_qss = source
         previous = getattr(widget, "_dark_applied_qss", "")
         if previous and source.startswith(previous):
             themed = previous + dark_stylesheet(source[len(previous):])
@@ -158,21 +191,48 @@ def dark_palette() -> QPalette:
     return palette
 
 
-def apply_app_theme(app) -> bool:
-    """Apply the dark palette when opted in; returns True when dark is active."""
-    if app is None or not prefers_dark():
-        return False
+def set_app_theme(app, dark: bool) -> bool:
+    """Apply light/dark at runtime; returns True when dark is active.
+
+    Darkening installs the per-widget style filter (which then themes
+    lazily constructed QSS on polish) and sweeps existing widgets.
+    Lightening restores each widget's stored pre-theme stylesheet and the
+    original application stylesheet/palette cached on first use.
+    """
+    global _DARK_ACTIVE
+    _DARK_ACTIVE = bool(dark)
+    if app is None:
+        return bool(dark)
     from PySide6.QtWidgets import QWidget
+
+    base = app.property("_ih_base_stylesheet")
+    if base is None:
+        base = app.styleSheet()
+        app.setProperty("_ih_base_stylesheet", base)
+        app.setProperty("_ih_base_palette", QPalette(app.palette()))
+    app.setProperty("_ih_dark", bool(dark))
+
+    if not dark:
+        app.setStyleSheet(base)
+        saved_palette = app.property("_ih_base_palette")
+        if saved_palette is not None:
+            app.setPalette(saved_palette)
+        for window in app.topLevelWidgets():
+            for widget in (window, *window.findChildren(QWidget)):
+                original = getattr(widget, "_ih_light_qss", None)
+                if original is not None and widget.styleSheet() != original:
+                    widget.setStyleSheet(original)
+        return False
 
     style_filter = getattr(app, "_invoice_hub_dark_style_filter", None)
     if style_filter is None:
         style_filter = _DarkStyleFilter(app)
         app._invoice_hub_dark_style_filter = style_filter
         app.installEventFilter(style_filter)
-    base = app.styleSheet()
     if base and base != getattr(app, "_dark_applied_qss", None):
         themed = dark_stylesheet(base)
         app._dark_applied_qss = themed
+        app._ih_light_qss = base
         app.setStyleSheet(themed)
     app.setPalette(dark_palette())
     for window in app.topLevelWidgets():
@@ -182,9 +242,25 @@ def apply_app_theme(app) -> bool:
     return True
 
 
+def is_dark(app) -> bool:
+    if app is None:
+        return initial_dark()
+    return bool(app.property("_ih_dark"))
+
+
+def apply_app_theme(app) -> bool:
+    """Apply the startup theme; returns True when dark is active."""
+    if app is None:
+        return False
+    return set_app_theme(app, initial_dark())
+
+
 __all__ = [
     "DARK_COLOR_MAP",
     "apply_app_theme",
+    "set_app_theme",
+    "is_dark",
+    "initial_dark",
     "dark_palette",
     "dark_stylesheet",
     "prefers_dark",

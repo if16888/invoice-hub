@@ -185,7 +185,7 @@ class TestWorkbenchShellIntegration(unittest.TestCase):
                 expected_nav_focus = Qt.TabFocus
                 self.assertEqual(window.workbench_nav_buttons["overview"].focusPolicy(), expected_nav_focus)
                 self.assertEqual(window.btn_scan_email.text(), "扫描邮箱")
-                self.assertEqual(window.btn_toolbar_export.text(), "导出")
+                self.assertEqual(window.btn_toolbar_export.text(), "导出报销组")
                 self.assertFalse(window.btn_toolbar_help.isVisible())
                 self.assertFalse(window.btn_toolbar_notify.isVisible())
                 self.assertTrue(hasattr(window, "btn_toolbar_user"))

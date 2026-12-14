@@ -1545,8 +1545,7 @@ def _compact_status_filters(window) -> None:
     sort_hint = getattr(window, "lbl_record_sort", None)
     if sort_hint is not None:
         sort_hint.setText("")
-        sort_hint.setToolTip("点击列标题排序；标题右侧漏斗筛选")
-        sort_hint.setToolTip("点击任意列标题筛选；拖动列边界调整宽度")
+        sort_hint.setToolTip("点击列标题排序；点击标题左侧箭头筛选；拖动列边界调整宽度")
 
 
 def _decorate_column_headers(window) -> None:
@@ -1557,7 +1556,7 @@ def _decorate_column_headers(window) -> None:
     header = table.horizontalHeader()
     header.setSectionsClickable(True)
     header.setIconSize(QSize(12, 12))
-    header.setToolTip("点击列标题排序；点击标题右侧漏斗筛选；拖动列边界调整宽度")
+    header.setToolTip("点击列标题排序；点击标题左侧箭头筛选；拖动列边界调整宽度")
     filter_icon = IconProvider.icon("filter")
     for column in range(table.columnCount()):
         item = table.horizontalHeaderItem(column)
@@ -1615,7 +1614,7 @@ def _apply_table_column_widths(window) -> None:
         window._min_column_widths.update(COLUMN_WIDTHS)
         window._min_column_widths[SELLER_COLUMN] = 180
         window._min_column_widths[INVOICE_NUMBER_COLUMN] = 178
-    table.setToolTip("点击列标题排序；标题右侧漏斗筛选；长文本可悬停查看完整内容")
+    table.setToolTip("点击列标题排序；标题左侧箭头筛选；长文本可悬停查看完整内容")
 
 
 def _install_column_width_contract(window) -> None:
@@ -1867,7 +1866,9 @@ REVIEW_BASELINE_STAGES: tuple[ReviewStage, ...] = (
     # cross-workflow buttons or expand the buyer warning again.
     ("task_ownership", apply_design_v1_review_task_closure),
     # Keep the established Design System contract: visual language is the final
-    # Review baseline stage.
+    # Review baseline stage. The sidebar half of the visual language is
+    # applied by page_layouts' deferred window hook; this stage owns the
+    # segmented control on the page's real window.
     ("visual_language_v11", lambda page: apply_review_status_segmented_control(page.window())),
 )
 

@@ -1549,7 +1549,7 @@ class ClaimGroupsTests(unittest.TestCase):
                     if worker is not None:
                         worker.wait(5000)
                         QApplication.processEvents()
-                    mock_warn.assert_called_once_with(window, "关联空", "当前报销组内没有发票，无法导出！")
+                    mock_warn.assert_called_once_with(window, "报销组为空", "当前报销组内没有发票，无法导出！")
             finally:
                 if hasattr(window, "db") and window.db is not None:
                     window.db.close()

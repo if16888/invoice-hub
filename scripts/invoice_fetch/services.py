@@ -38,6 +38,7 @@ from .invoice_parser import (
 from .pdf_boundary import extract_pdf_text
 from .link_downloader import LinkDownloader, extract_html_from_message
 from .db import InvoiceDB, is_pending_evidence_invoice
+from .evidence import is_evidence_record
 from .excel_export import export_excel
 from .log_privacy import (
     PrivacyLogFilter,
@@ -370,6 +371,55 @@ def _runtime_relative(path: Path) -> str:
         return os.path.relpath(str(path), RUNTIME_DIR)
     except ValueError:
         return str(path)
+
+
+def _existing_files_under(directory: Path) -> set[Path]:
+    """Snapshot the resolved files below a managed attachment directory."""
+    try:
+        return {p.resolve() for p in directory.rglob("*") if p.is_file()}
+    except OSError:
+        return set()
+
+
+def _undo_managed_attachment_move(
+    attachment_path: str,
+    file_path: Path,
+    preexisting: set[Path],
+    source_name: str,
+) -> None:
+    """Reverse this import's managed attachment move when its DB insert failed.
+
+    ``_rename_by_invoice_code`` may also reuse an identical file that another
+    record already owns; such a pre-existing file is never touched and is
+    reported for deliberate cleanup instead, so a rejected import can neither
+    silently strand a new orphan nor steal another record's bytes.
+    """
+    if not attachment_path:
+        return
+    moved = RUNTIME_DIR / attachment_path
+    if moved == file_path:
+        return
+    try:
+        resolved = moved.resolve()
+    except OSError:
+        return
+    if resolved in preexisting or not resolved.exists() or file_path.exists():
+        _log.warning(
+            "  导入记录未入库，附件保持原地待人工清理: %s (%s)",
+            mask_filename(moved.name), mask_filename(source_name),
+        )
+        return
+    try:
+        shutil.move(str(moved), str(file_path))
+        _log.info(
+            "  已回退未入库导入的附件: %s (%s)",
+            mask_filename(moved.name), mask_filename(source_name),
+        )
+    except OSError:
+        _log.warning(
+            "  导入记录未入库，附件回退失败待人工清理: %s (%s)",
+            mask_filename(moved.name), mask_filename(source_name),
+        )
 
 
 def _resolve_runtime_path(stored_path: str) -> Path | None:
@@ -1200,6 +1250,7 @@ class LocalImportItemResult:
     source_name: str = ""
     duplicate_kind: str = ""
     match_flags: tuple[tuple[str, bool], ...] = ()
+    failure_reason: str = ""
 
     def __iter__(self):
         return iter((self.status, self.invoice_id))
@@ -2140,10 +2191,111 @@ def _import_local_pdf(
                 raw_text=info.raw_text, parse_note=info.parse_note,
                 db=db,
             )
+            # The conflict record below reuses the import's uniqueness key
+            # (invoice_number + total_amount + seller_name). When that key is
+            # already stored, the insert can only fail against the UNIQUE
+            # constraint, silently losing the record together with its moved
+            # attachment. When the key holder is an invoice, route the import
+            # through its date-difference review instead of the doomed
+            # insert. When the holder is an evidence/material record, never
+            # refresh it with invoice data: fail honestly (below).
+            existing_by_key = (
+                db.find_invoice_by_unique_fields(
+                    info.invoice_number, info.total_amount, info.seller_name,
+                    include_deleted=True, include_material_records=True,
+                )
+                if info.invoice_number
+                else None
+            )
+            if existing_by_key is not None and is_evidence_record(existing_by_key):
+                # Evidence/material records own the unique key but are not
+                # invoices: never refresh or restore them with invoice parse
+                # data. That would corrupt the evidence identity (and its
+                # links) while the new invoice vanished into a row the
+                # review queue cannot approve. Report failed honestly; the
+                # evidence record and its relations stay untouched.
+                _log.warning(
+                    "  本地导入冲突被证据材料占用唯一键，未入库: %s evidence_id=%s (%s)",
+                    mask_invoice_number(info.invoice_number),
+                    existing_by_key["id"],
+                    mask_filename(source_name),
+                )
+                try:
+                    if not preserve_source_path:
+                        file_path.unlink()
+                except OSError:
+                    pass
+                return LocalImportItemResult(
+                    status="failed",
+                    invoice_id=None,
+                    created=False,
+                    restored=False,
+                    reviewable=False,
+                    failure_reason=(
+                        "与已有证明材料记录的唯一键冲突（发票号/金额/销售方相同），"
+                        "未能作为发票入库；证明材料记录未被修改，请处理该记录后重新导入。"
+                    ),
+                )
+            if existing_by_key is not None:
+                existing_by_key = _restore_existing_invoice_if_deleted(
+                    db, existing_by_key, "本地导入冲突"
+                )
+                is_restored = bool(existing_by_key.get("_was_restored"))
+                is_rev = (
+                    existing_by_key.get("review_status") or review_status.TO_REVIEW
+                ) == review_status.TO_REVIEW
+                _refresh_invoice_from_parse(
+                    db=db,
+                    existing=existing_by_key,
+                    invoice_number=info.invoice_number or "",
+                    invoice_code=info.invoice_code or "",
+                    invoice_date=info.invoice_date or "",
+                    expense_date=info.expense_date or "",
+                    date_source=info.date_source or "",
+                    amount=info.amount or "",
+                    total_amount=info.total_amount or "",
+                    seller_name=info.seller_name or "",
+                    buyer_name=info.buyer_name or "",
+                    buyer_tax_id=getattr(info, "buyer_tax_id", None),
+                    tax_amount=getattr(info, "tax_amount", None),
+                    tax_rate=getattr(info, "tax_rate", None),
+                    invoice_type=info.invoice_type or "本地导入发票",
+                    category=category,
+                    has_extra=bool(extra_type),
+                    extra_type=extra_type,
+                    missing_extra=extra_required,
+                    evidence_required=extra_required,
+                    parse_note=info.parse_note or "本地导入",
+                    item_name=info.item_name,
+                )
+                _log.info(
+                    "  本地导入冲突转为已有记录的日期差异复核: %s existing_id=%s (%s)",
+                    mask_invoice_number(info.invoice_number),
+                    existing_by_key["id"],
+                    mask_filename(source_name),
+                )
+                try:
+                    if not preserve_source_path:
+                        file_path.unlink()
+                except OSError:
+                    pass
+                return _duplicate_item_result(
+                    existing_by_key,
+                    source_name,
+                    duplicate_kind="invoice_identity",
+                    parsed=info,
+                    file_hash=file_hash,
+                    restored=is_restored,
+                    reviewable=is_rev,
+                )
             if preserve_source_path:
                 attachment_path = _runtime_relative(file_path)
             else:
                 code = info.invoice_code or info.invoice_number
+                managed_dir = att_dir / _safe_date_dirname(
+                    info.invoice_date or "unknown_date"
+                )
+                preexisting_managed = _existing_files_under(managed_dir)
                 attachment_path = _rename_by_invoice_code(
                     str(file_path),
                     code,
@@ -2188,6 +2340,31 @@ def _import_local_pdf(
                 "item_name": info.item_name,
             }
             row_id = db.insert_invoice(rec)
+            if row_id is None:
+                # insert_invoice swallows the UNIQUE rejection and returns
+                # None: the conflict record was not stored. Report the item as
+                # failed instead of claiming created=True, and never leave
+                # the already-moved attachment behind as a silent orphan.
+                if not preserve_source_path:
+                    _undo_managed_attachment_move(
+                        attachment_path, file_path, preexisting_managed, source_name,
+                    )
+                _log.warning(
+                    "  本地导入冲突记录未能入库(唯一键已占用): %s (%s)",
+                    mask_invoice_number(info.invoice_number),
+                    mask_filename(source_name),
+                )
+                return LocalImportItemResult(
+                    status="failed",
+                    invoice_id=None,
+                    created=False,
+                    restored=False,
+                    reviewable=False,
+                    failure_reason=(
+                        "发票号相同但金额/销售方/日期不一致，冲突记录未能入库"
+                        "（唯一键已被占用），请人工核对已有记录后重新导入。"
+                    ),
+                )
             return LocalImportItemResult(
                 status="conflict",
                 invoice_id=row_id,
@@ -2207,6 +2384,10 @@ def _import_local_pdf(
         attachment_path = _runtime_relative(file_path)
     else:
         code = info.invoice_code or info.invoice_number
+        managed_dir = att_dir / _safe_date_dirname(
+            info.invoice_date or "unknown_date"
+        )
+        preexisting_managed = _existing_files_under(managed_dir)
         attachment_path = _rename_by_invoice_code(
             str(file_path),
             code,
@@ -2250,6 +2431,31 @@ def _import_local_pdf(
         "item_name": info.item_name,
     }
     row_id = db.insert_invoice(rec)
+    if row_id is None:
+        # insert_invoice swallows the UNIQUE rejection and returns None: the
+        # invoice record was not stored. Report the item as failed instead of
+        # claiming added/created=True, and never leave the already-moved
+        # attachment behind as a silent orphan.
+        if not preserve_source_path:
+            _undo_managed_attachment_move(
+                attachment_path, file_path, preexisting_managed, source_name,
+            )
+        _log.warning(
+            "  本地导入发票记录未能入库(唯一键已占用): %s (%s)",
+            mask_invoice_number(info.invoice_number),
+            mask_filename(source_name),
+        )
+        return LocalImportItemResult(
+            status="failed",
+            invoice_id=None,
+            created=False,
+            restored=False,
+            reviewable=False,
+            failure_reason=(
+                "发票号、金额与销售方与已有记录相同，唯一键已被占用，未能入库；"
+                "请核对已有记录后重新导入。"
+            ),
+        )
     return LocalImportItemResult(
         status="added",
         invoice_id=row_id,
@@ -2391,7 +2597,7 @@ def _import_local_directory(
             deferred_evidence.append((res, src))
             return
         if res.status == "failed":
-            record_failure(src, "文件处理失败。请确认原件可正常打开，再重新导入。")
+            record_failure(src, res.failure_reason or "文件处理失败。请确认原件可正常打开，再重新导入。")
         elif res.status in stats:
             stats[res.status] += 1
         else:

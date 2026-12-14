@@ -927,8 +927,16 @@ class InvoiceDB(EvidenceStoreMixin):
         total_amount: str = "",
         seller_name: str = "",
         include_deleted: bool = False,
+        include_material_records: bool = False,
     ) -> dict | None:
-        """Find an invoice with the exact unique key used by the table constraint."""
+        """Find an invoice with the exact unique key used by the table constraint.
+
+        ``include_material_records`` also matches evidence / pending-link
+        records. They stay invisible to invoice lookups but still own the
+        ``UNIQUE(invoice_number, total_amount, seller_name)`` key, so callers
+        that must predict the constraint (conflict-record inserts) need this
+        wider view of the stored identities.
+        """
         invoice_number = (invoice_number or "").strip()
         total_amount = (total_amount or "").strip()
         seller_name = (seller_name or "").strip()
@@ -936,7 +944,8 @@ class InvoiceDB(EvidenceStoreMixin):
             return None
 
         sql = "SELECT * FROM invoices WHERE invoice_number = ? AND total_amount = ? AND seller_name = ?"
-        sql += " AND record_role='invoice' AND COALESCE(invoice_type,'')!='待关联证明材料'"
+        if not include_material_records:
+            sql += " AND record_role='invoice' AND COALESCE(invoice_type,'')!='待关联证明材料'"
         if not include_deleted:
             sql += " AND is_deleted = 0"
         sql += " ORDER BY id DESC LIMIT 1"

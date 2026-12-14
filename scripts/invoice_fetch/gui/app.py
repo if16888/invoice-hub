@@ -1451,6 +1451,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             target_tip = full_text if nav_collapsed else ""
             if button.toolTip() != target_tip:
                 button.setToolTip(target_tip)
+            # Collapsed buttons have no visible text; the accessible name is
+            # the only label a screen reader (or UI automation) can announce.
+            if button.accessibleName() != full_text:
+                button.setAccessibleName(full_text)
             # Collapsing the rail must not remove primary navigation from
             # the keyboard focus chain.  Checked state remains the page
             # indicator; focus styling is an independent accessibility state.
@@ -1862,7 +1866,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_review_scope_duplicates.clicked.connect(self._show_duplicate_outcomes)
         self.btn_review_scope_duplicates.hide()
         main_layout.addWidget(self.btn_review_scope_duplicates, 0, Qt.AlignLeft)
-        self.btn_soft_duplicate_review = make_button("无票号疑似重复复核", variant="secondary")
+        self.btn_soft_duplicate_review = make_button(
+            "无票号疑似重复复核",
+            variant="secondary",
+            tooltip="找出销售方、费用日期、金额和币种都相同但没有发票号码的疑似重复记录，逐对核对原件后确认",
+        )
         self.btn_soft_duplicate_review.clicked.connect(self._open_soft_duplicate_review)
         main_layout.addWidget(self.btn_soft_duplicate_review, 0, Qt.AlignLeft)
         # Hidden in the dense review header; the More menu exposes the action.
@@ -1958,7 +1966,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         action_layout.addWidget(self.btn_scan_email)
 
         action_layout.addStretch()
-        self.btn_toolbar_export = make_button("导出", variant="toolbar")
+        self.btn_toolbar_export = make_button(
+            "导出报销组",
+            variant="toolbar",
+            tooltip="导出详情面板报销信息中所选报销组的报销包；范围确认见导出弹窗",
+        )
         self.btn_toolbar_export.clicked.connect(self._export_claim_package)
         action_layout.addWidget(self.btn_toolbar_export)
 
@@ -2189,7 +2201,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.lbl_record_sort.hide()
         record_header_layout.addWidget(self.lbl_record_sort)
         self.lbl_record_section_title.setToolTip(
-            "发票记录：点击列标题排序，标题右侧漏斗筛选，拖动列边界调整宽度"
+            "发票记录：点击列标题排序，标题左侧箭头筛选，拖动列边界调整宽度"
         )
         self.btn_return_claim = make_button("返回报销组", variant="secondary")
         self.btn_return_claim.hide()
@@ -2217,6 +2229,17 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.action_approve_filtered = self.review_batch_menu.addAction("通过全部筛选结果…", self._batch_approve_filtered)
         self.btn_review_batch_menu.setMenu(self.review_batch_menu)
         record_header_layout.addWidget(self.btn_review_batch_menu)
+        # Continuous review was only reachable from inside the batch menu
+        # (and from the dashboard), so reviewers working in the list view
+        # never discovered the progress/shortcut mode. Keep a visible
+        # secondary entry next to the batch menu; the menu item stays.
+        self.btn_continuous_review = make_button(
+            "连续审核", variant="secondary", tooltip="逐张审核：暂时隐藏列表队列，显示进度与快捷键",
+        )
+        self.btn_continuous_review.setMinimumHeight(28)
+        self.btn_continuous_review.setMaximumHeight(32)
+        self.btn_continuous_review.clicked.connect(self._start_continuous_review)
+        record_header_layout.addWidget(self.btn_continuous_review)
         self.btn_toggle_review_detail = QToolButton(self.record_header)
         self.btn_toggle_review_detail.setObjectName("ToggleReviewDetailButton")
         self.btn_toggle_review_detail.setFixedHeight(28)
@@ -2893,8 +2916,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
     def _column_filter_header_tooltip(self, label: str, active: bool) -> str:
         if active:
-            return f"{label}：已启用列筛选，点击右侧修改"
-        return f"{label}：点击列标题右侧筛选"
+            return f"{label}：已启用列筛选，点击左侧箭头修改"
+        return f"{label}：点击列标题排序，点击左侧箭头筛选"
 
     def _set_column_filter(self, key: str, spec: dict):
         if key not in COLUMN_KEYS and key != "review_status":
@@ -3002,7 +3025,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self._reapply_review_sort()
 
     def _on_header_section_clicked(self, section: int) -> None:
-        """Header body sorts; the right-edge funnel zone opens the filter popup."""
+        """Header body sorts; the left-edge arrow zone opens the filter popup."""
         if self._should_open_column_filter_popup(section):
             self._show_column_filter_popup(section)
         else:
@@ -3021,7 +3044,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         local_x = press_pos.x() - left
         if local_x < 0 or local_x > width:
             return False
-        return local_x >= max(0, width - 20)
+        # The filter arrow icon is painted at the header's left edge (and
+        # Qt draws the native sort indicator at the right), so the filter
+        # hit zone follows the visible icon instead of an invisible
+        # right-edge strip where no affordance was ever drawn.
+        return local_x < min(28, width)
 
     def _show_column_filter_popup(self, section: int):
         if section < 0 or section >= len(VISIBLE_COLUMN_DEFINITIONS):
@@ -3083,11 +3110,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if viewport_w <= 0:
             return
         # Native fonts, DPI and expanded navigation can leave far less table
-        # space than the outer window width suggests. Preserve the assignment
-        # confirmation columns; secondary fields remain in invoice details.
-        compact = viewport_w < 720
-        for column in (1, 2):
-            self.table.setColumnHidden(column, compact)
+        # space than the outer window width suggests. Mirrors the review
+        # layout contract: keep date visible for ticket verification, hide
+        # only the completeness column below 640px, floor the amount column.
+        self.table.setColumnHidden(1, viewport_w < 640)
+        self.table.setColumnHidden(2, False)
+        self.table.setColumnWidth(3, max(120, self.table.columnWidth(3)))
         other_w = 0
         for i in range(self.table.columnCount()):
             if i != 4 and not self.table.isColumnHidden(i):
@@ -4228,7 +4256,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 child = self.mail_checklist_layout.takeAt(0)
                 widget = child.widget()
                 if widget is not None:
+                    # Hide and detach synchronously: deleteLater alone lets
+                    # the old row keep painting at its previous geometry
+                    # under the rebuilt list (same fix as ActivityTimeline).
                     widget.hide()
+                    widget.setParent(None)
                     widget.deleteLater()
 
             cfg = getattr(self, "config", None) or load_config_safe()
@@ -4602,8 +4634,15 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.lbl_settings_data.setText(
                 f"数据库大小：{db_size / 1024 / 1024:.1f} MB\n"
                 "数据目录：本机应用数据目录\n"
+                "备份目录：本机备份目录\n"
+                "导出目录：本机导出目录（点下方“打开导出目录”）"
+            )
+            # Full paths stay out of the visible text (screenshots/feedback
+            # share this page) but remain one hover away.
+            self.lbl_settings_data.setToolTip(
+                f"数据目录：{db_file.parent}\n"
                 f"备份目录：{backup_dir}\n"
-                "导出目录：本机导出目录（可通过下方按钮打开）"
+                f"导出目录：{getattr(self, '_export_dir', '')}"
             )
         if hasattr(self, "lbl_settings_about"):
             self.lbl_settings_about.setText(self._about_text())
@@ -5339,11 +5378,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.btn_settings_ai_edit.setVisible(True)
             self.btn_settings_ai_edit.setProperty("variant", "primary")
             self.btn_settings_ai_configure_key.setVisible(False)
-            # Keep the validation action discoverable on a clean install, but
-            # disable it until there is a concrete Provider/model profile to
-            # validate.  Hiding it made the UI copy claim a capability that the
-            # page did not visibly expose.
-            self.btn_settings_ai_test.setVisible(True)
+            # No profile to validate yet: hide the action instead of showing
+            # a disabled button that reads as part of the empty-state card.
+            # It reappears (enabled) as soon as a profile exists below.
+            self.btn_settings_ai_test.setVisible(False)
             self.btn_settings_ai_test.setEnabled(False)
             self.btn_settings_ai_test.setToolTip("请先配置 AI Provider 和模型，再校验本地配置。")
             self.settings_ai_more.setVisible(False)
@@ -5734,6 +5772,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         scroll_accounts.setFrameShape(QFrame.NoFrame)
         scroll_accounts.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll_accounts.setMaximumHeight(140)
+        # The scroll area's sizeHint chain collapses to scrollbar height
+        # (16px) in the section card, squeezing the checklist contents.
+        # _refresh_imports_page then fixes the height to the actual content
+        # height (56..140px) after every rebuild; this minimum only guards
+        # the first paint before that first refresh.
+        scroll_accounts.setMinimumHeight(88)
         self.import_mail_accounts_scroll = scroll_accounts
         scroll_accounts.setWidget(self.mail_accounts_checklist)
         self.import_mail_accounts_card.body_layout.addWidget(scroll_accounts)
@@ -5825,7 +5869,19 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         drop_layout.addWidget(self.import_local_drop_hint)
         self.btn_import_local_task = make_button("选择文件夹", variant="primary")
         self.btn_import_local_task.clicked.connect(self._import_local_clicked)
-        drop_layout.addWidget(self.btn_import_local_task, 0, Qt.AlignHCenter)
+        # Single-file picking is the common case (one PDF in Downloads);
+        # previously it required drag-and-drop because the only button
+        # opened a folder. Both actions share the drop-zone button row.
+        self.btn_import_local_files = make_button("选择文件", variant="secondary")
+        self.btn_import_local_files.clicked.connect(self._import_local_files_clicked)
+        drop_button_row = QHBoxLayout()
+        drop_button_row.setContentsMargins(0, 0, 0, 0)
+        drop_button_row.setSpacing(8)
+        drop_button_row.addStretch(1)
+        drop_button_row.addWidget(self.btn_import_local_task)
+        drop_button_row.addWidget(self.btn_import_local_files)
+        drop_button_row.addStretch(1)
+        drop_layout.addLayout(drop_button_row)
         drop_layout.addStretch(1)
         self.import_local_task_card.body_layout.insertWidget(0, drop_zone)
 
@@ -6010,7 +6066,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.export_group_card.body_layout.addWidget(self.lbl_export_scope_hint)
         shell.addWidget(self.export_group_card, 0)
 
-        self.export_invoices_card = SectionCard("组内发票", hint="双击记录可回到审核页核对原件。")
+        self.export_invoices_card = SectionCard("组内发票", hint="双击记录可回到审核页核对原件，悬停查看完整内容。")
         self.export_invoices_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.export_invoice_list = EntityList()
         self.export_invoice_list.setProperty("listRole", "invoices")
@@ -6174,6 +6230,30 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         runtime_tab.layout().addWidget(runtime_actions)
 
         privacy_tab = build_info_page("安全与隐私", "默认本地处理；凭据由系统凭据管理器保存。", "lbl_settings_privacy")
+        from .dark_mode import initial_dark as _initial_dark
+
+        # Container widget (not a bare layout): the settings baseline
+        # migration rebuilds this page into a StructuredSettingsSurface and
+        # only carries collected action widgets into its footer, so the
+        # theme row must be a collectable widget to survive migration.
+        theme_widget = QWidget(privacy_tab)
+        theme_widget.setObjectName("SettingsThemeRow")
+        theme_row = QHBoxLayout(theme_widget)
+        theme_row.setContentsMargins(0, 0, 0, 0)
+        theme_row.setSpacing(8)
+        theme_label = QLabel("外观", theme_widget)
+        theme_label.setProperty("class", "DetailFieldKey")
+        self.combo_settings_theme = QComboBox(theme_widget)
+        self.combo_settings_theme.setAccessibleName("外观主题")
+        self.combo_settings_theme.addItem("浅色", False)
+        self.combo_settings_theme.addItem("深色", True)
+        self.combo_settings_theme.setCurrentIndex(1 if _initial_dark() else 0)
+        self.combo_settings_theme.currentIndexChanged.connect(
+            lambda _idx: self._set_app_theme_from_settings(bool(self.combo_settings_theme.currentData()))
+        )
+        theme_row.addWidget(theme_label)
+        theme_row.addWidget(self.combo_settings_theme)
+        privacy_tab.layout().addWidget(theme_widget)
         privacy_actions = CommandBar()
         privacy_actions.set_actions(secondary_actions=[make_button("导出脱敏诊断包", variant="secondary")])
         privacy_actions.secondary_actions[0].clicked.connect(self._export_diagnostics_package)
@@ -6195,11 +6275,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_create_database_backup = make_button("创建数据库备份", variant="secondary")
         self.btn_restore_database_backup = make_button("恢复数据库备份", variant="secondary")
         self.btn_open_database_backups = make_button("打开备份目录", variant="secondary")
+        self.btn_open_exports_directory = make_button("打开导出目录", variant="secondary")
         self.btn_create_database_backup.clicked.connect(self._create_database_backup_from_settings)
         self.btn_restore_database_backup.clicked.connect(self._restore_database_backup_from_settings)
         self.btn_open_database_backups.clicked.connect(
             lambda: self._open_local_path(Path(self.db_path).parent / "backups")
         )
+        self.btn_open_exports_directory.clicked.connect(self._open_exports_directory)
         self.data_more = MoreMenuButton(parent=data_tab)
         self.data_more.setToolTip("更多数据操作")
         self.data_more_menu = QMenu(self.data_more)
@@ -6211,7 +6293,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         data_actions = CommandBar()
         data_actions.set_actions(
             primary_action=self.btn_create_database_backup,
-            secondary_actions=[self.btn_restore_database_backup, self.btn_open_database_backups],
+            secondary_actions=[
+                self.btn_restore_database_backup,
+                self.btn_open_database_backups,
+                self.btn_open_exports_directory,
+            ],
             more_menu=self.data_more,
         )
         data_tab.layout().addWidget(data_actions)
@@ -6597,6 +6683,16 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self._refresh_settings_page()
         return page
 
+    def _set_app_theme_from_settings(self, dark: bool) -> None:
+        """Apply the 外观 setting immediately and persist it for next launch."""
+        from .dark_mode import set_app_theme
+        from .workbench_settings import sync_workbench_settings, workbench_settings
+
+        set_app_theme(QApplication.instance(), bool(dark))
+        settings = workbench_settings()
+        settings.setValue("theme/dark", bool(dark))
+        sync_workbench_settings(settings)
+
     def _set_settings_mode(self, mode: str) -> None:
         if not hasattr(self, "settings_mode_stack"):
             return
@@ -6925,8 +7021,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         # Update ChecklistRows
         if hasattr(self, "export_check_approved"):
+            # Red ✗ when the selected scope is empty (the actual blocker),
+            # not a neutral dot that reads as informational.
+            scope_count = approved_cnt + (pending_cnt if include_pending else 0)
             self.export_check_approved.set_value(
-            f"{approved_cnt} 张", ok=(approved_cnt > 0) if approved_cnt else None
+            f"{approved_cnt} 张", ok=scope_count > 0
         )
             self.export_check_pending.set_value(f"{pending_cnt} 张（{'包含' if include_pending else '不导出'}）", ok=None)
             self.export_check_missing_attach.set_value(
@@ -7504,8 +7603,14 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
     def _update_filter_summary_chips(self):
         while self.chips_container_layout.count():
             item = self.chips_container_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            stale = item.widget()
+            if stale:
+                # Same deferred-delete ghosting guard as the mailbox list:
+                # detach synchronously so stale chips cannot paint under
+                # the rebuilt row.
+                stale.hide()
+                stale.setParent(None)
+                stale.deleteLater()
 
         chips_to_add = []
         for key, spec in self.column_filters.items():
@@ -10837,7 +10942,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         """Validate the selected claim and start a non-blocking package export."""
         claim_idx = self.combo_claims.currentIndex()
         if claim_idx < 0:
-            QMessageBox.warning(self, "关联空", "请选择需要导出的报销组！")
+            QMessageBox.warning(self, "未选择报销组", "请选择需要导出的报销组！")
             return
 
         claim_id = self.combo_claims.itemData(claim_idx)
@@ -10857,7 +10962,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             + preflight_stats.get(ERROR, 0)
         )
         if total_invoices == 0:
-            QMessageBox.warning(self, "关联空", "当前报销组内没有发票，无法导出！")
+            QMessageBox.warning(self, "报销组为空", "当前报销组内没有发票，无法导出！")
             return
 
         box = QMessageBox(self)
@@ -11018,7 +11123,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
     def _claim_export_thread_finished(self) -> None:
         if not self._worker_callback_allowed():
             return
-        self._clear_action_busy(self.btn_toolbar_export, "导出")
+        self._clear_action_busy(self.btn_toolbar_export, "导出报销组")
         if hasattr(self, "btn_run_export_page"):
             self._clear_action_busy(self.btn_run_export_page, "导出报销包")
         if hasattr(self, "export_progress_bar"):
@@ -11494,6 +11599,18 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             return
 
         self._start_local_import(Path(folder))
+
+    def _import_local_files_clicked(self):
+        """Pick individual invoice files without importing a whole folder."""
+        files, _selected_filter = QFileDialog.getOpenFileNames(
+            self,
+            "选择本地发票文件",
+            "",
+            "发票文件 (*.pdf *.ofd *.xml *.png *.jpg *.jpeg *.heic *.zip);;所有文件 (*)",
+        )
+        if not files:
+            return
+        self._start_local_import_paths([Path(path) for path in files])
 
     def _start_local_import_paths(self, file_paths):
         """Import an explicit set of dropped files through the normal worker."""

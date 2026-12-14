@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -19,6 +21,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from scripts.invoice_fetch.db import InvoiceDB
+from scripts.invoice_fetch.gui.app import InvoiceReviewApp
 from scripts.invoice_fetch.gui.page_layouts import apply_sidebar_visual_language
 from scripts.invoice_fetch.gui.review_layout import apply_review_status_segmented_control
 from scripts.invoice_fetch.gui.design_tokens import DESIGN_TOKEN_VERSION, DESIGN_V1_COLORS, DESIGN_V1_METRICS
@@ -265,6 +269,74 @@ class DesignSystemV11Tests(unittest.TestCase):
             window.close()
             window.deleteLater()
             self.app.processEvents()
+
+
+class ProductionAssemblyTests(unittest.TestCase):
+    """The visual language must survive the real window assembly, not just
+    direct function calls on hand-built fixtures.
+
+    Regression for the ``design_system_v11`` merge: the review pipeline stage
+    received the review page widget while ``workbench_nav`` /
+    ``filter_bar_widget`` live on the main window, so the stage silently
+    no-opped and the batch still reported success.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_real_window_gets_sidebar_and_segmented_control(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "design-v11.db"
+            with InvoiceDB(db_path) as db:
+                db.insert_invoice(
+                    {
+                        "invoice_number": "DS-001",
+                        "invoice_date": "2026-11-01",
+                        "total_amount": "10.00",
+                        "seller_name": "Synthetic Seller",
+                        "buyer_name": "Synthetic Buyer",
+                        "review_status": "to_review",
+                    }
+                )
+            window = InvoiceReviewApp(db_path)
+            try:
+                window.show()
+                for _ in range(8):
+                    self.app.processEvents()
+
+                # The deferred review baseline pipeline ran on the mounted page.
+                self.assertTrue(window.review_page.property("reviewBaselinePipelineApplied"))
+                self.assertIn(
+                    "visual_language_v11",
+                    window.review_page.property("reviewBaselinePipelineStages") or (),
+                )
+
+                # Production assertions: the real main window carries the
+                # sidebar visual language and the segmented filter contract.
+                self.assertTrue(window.workbench_nav.styleSheet())
+                self.assertEqual(
+                    window.workbench_nav.property("visualLanguage"), "design-v1.1"
+                )
+                self.assertIs(
+                    window.workbench_nav.property("designV11SidebarStyled"), True
+                )
+                self.assertIs(
+                    window.filter_bar_widget.property(
+                        "reviewFilterStateContractInstalled"
+                    ),
+                    True,
+                )
+                self.assertTrue(window.filter_bar_widget.styleSheet())
+                self.assertEqual(
+                    window.filter_bar_widget.property("visualRole"),
+                    "segmented-filter",
+                )
+            finally:
+                window.db.close()
+                window.close()
+                window.deleteLater()
+                self.app.processEvents()
 
 
 if __name__ == "__main__":

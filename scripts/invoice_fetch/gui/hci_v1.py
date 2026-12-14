@@ -58,9 +58,12 @@ class ResponsiveTaskCardRow(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("HciDashboardTaskCards")
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._cards: list[HciTaskCard] = []
         self._column_count = 0
+        # Fixed vertical policy: the row height must track the placed grid,
+        # otherwise the parent layout stretches the row and the cards render
+        # vertically centered in a tall empty cell.
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self._layout = QGridLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setHorizontalSpacing(12)
@@ -80,6 +83,16 @@ class ResponsiveTaskCardRow(QWidget):
         super().resizeEvent(event)
         self._relayout_cards()
 
+    def _placed_columns(self) -> int:
+        """Columns the grid actually places cards in (0 when unplaced)."""
+        if self._layout.count() != len(self._cards) or not self._cards:
+            return 0
+        placed = 0
+        for index in range(self._layout.count()):
+            _row, column, _row_span, column_span = self._layout.getItemPosition(index)
+            placed = max(placed, column + column_span)
+        return placed
+
     def _relayout_cards(self) -> None:
         width = max(0, self.contentsRect().width())
         if width >= self._FOUR_COLUMN_MIN_WIDTH:
@@ -88,7 +101,11 @@ class ResponsiveTaskCardRow(QWidget):
             columns = 2
         else:
             columns = 1
-        if columns == self._column_count and self._layout.count() == len(self._cards):
+        # Guard on the grid's real placement, not on _column_count: the
+        # counter is updated before the rebuild, so trusting it can leave a
+        # stale 1-column placement permanently skipped while reporting 4.
+        if columns == self._placed_columns():
+            self._column_count = columns
             return
 
         self._column_count = columns
@@ -104,8 +121,17 @@ class ResponsiveTaskCardRow(QWidget):
         for index, card in enumerate(self._cards):
             self._layout.addWidget(card, index // columns, index % columns)
         self._layout.invalidate()
-        self.setMinimumHeight(self._layout.minimumSize().height())
+        placed_height = self._layout.minimumSize().height()
+        self.setMinimumHeight(placed_height)
+        self.setMaximumHeight(placed_height)
         self.updateGeometry()
+        # Rebuilding inside resizeEvent invalidates the layout, but Qt does
+        # not re-activate it when the row's own size is unchanged afterwards,
+        # so the new placements never reach the widgets. Activate explicitly.
+        try:
+            self._layout.activate()
+        except (RuntimeError, AttributeError):
+            pass
 
 def _repolish(widget: QWidget | None) -> None:
     if widget is None:
@@ -167,6 +193,13 @@ class HciTaskCard(QFrame):
         layout.addStretch(1)
         layout.addWidget(self.lbl_hint)
 
+        self._apply_state_colors(state)
+
+    def _apply_state_colors(self, state: str) -> None:
+        # The card surface is state-independent (transparent, hover/focus
+        # chrome only); urgency lives in the metric label, which set_value
+        # marks empty (muted) at zero. The state argument is retained for
+        # API compatibility with earlier callers.
         colors = DESIGN_V1_COLORS
 
         self.setStyleSheet(
@@ -379,17 +412,24 @@ def _sync_dashboard_hci(window, metrics=None) -> None:
     counts = _dashboard_counts(window, metrics)
     cards = getattr(window, "hci_dashboard_task_cards", {}) or {}
     if cards:
+        # Zero counts render muted (see HciTaskCard.set_value); the hint
+        # then states the healthy fact instead of an inviting arrow into
+        # an empty filtered list.
         cards["to_review"].set_value(
-            counts["to_review"], "所有尚未确认的发票 →"
+            counts["to_review"],
+            "所有尚未确认的发票 →" if counts["to_review"] else "没有待确认发票",
         )
         cards["missing_evidence"].set_value(
-            counts["missing_evidence"], "补齐行程单、付款凭证等材料 →"
+            counts["missing_evidence"],
+            "补齐行程单、付款凭证等材料 →" if counts["missing_evidence"] else "证明材料齐全",
         )
         cards["buyer_mismatch"].set_value(
-            counts["buyer_mismatch"], "确认购买方与默认开票主体 →"
+            counts["buyer_mismatch"],
+            "确认购买方与默认开票主体 →" if counts["buyer_mismatch"] else "购买方抬头无异常",
         )
         cards["parse_error"].set_value(
-            counts["parse_error"], "查看解析失败或异常记录 →"
+            counts["parse_error"],
+            "查看解析失败或异常记录 →" if counts["parse_error"] else "没有解析失败或异常",
         )
 
     button = getattr(window, "btn_hci_continue_tasks", None)
@@ -402,6 +442,13 @@ def _sync_dashboard_hci(window, metrics=None) -> None:
     if badge is not None:
         actionable = counts["to_review"]
         badge.setText(f"{actionable} 张待处理" if actionable else "当前无待审核")
+        # Good news is not a warning: switch the badge variant with the count.
+        variant = "warning" if actionable else "success"
+        if badge.property("variant") != variant:
+            badge.setProperty("variant", variant)
+            badge.style().unpolish(badge)
+            badge.style().polish(badge)
+            badge.update()
 
     health = getattr(window, "lbl_overview_health", None)
     if health is not None:
@@ -525,7 +572,6 @@ def apply_dashboard_hci_v1(page: QWidget | None) -> None:
         def open_source(source: str) -> None:
             window._switch_main_page("imports")
             window._set_import_source_selected(source)
-
         btn_sync = make_button("同步新邮件", variant="secondary")
         btn_sync.clicked.connect(lambda: _open_import_sync(window, recheck=False))
         btn_recheck = make_button("重新检查", variant="secondary")
@@ -571,6 +617,11 @@ def apply_dashboard_hci_v1(page: QWidget | None) -> None:
     if right_card is not None:
         right_card.set_title("准备报销")
         right_card.set_hint("")
+        # The legacy export-hint label below repeats the same counts the
+        # HCI health line above it already reports; hide the duplicate.
+        export_hint = getattr(window, "lbl_overview_export_hint", None)
+        if export_hint is not None:
+            export_hint.hide()
         btn_claims = make_button("查看报销组", variant="secondary")
         btn_claims.clicked.connect(lambda: window._switch_main_page("export"))
         right_card.body_layout.addWidget(btn_claims)

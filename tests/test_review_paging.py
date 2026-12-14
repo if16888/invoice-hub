@@ -356,7 +356,9 @@ class ReviewPagingTests(unittest.TestCase):
     def _click_amount_header(self, window, *, filter_popup=False):
         header = window.table.horizontalHeader()
         width = header.sectionSize(3)
-        point = QPoint(header.sectionViewportPosition(3) + (width - 8 if filter_popup else width // 3),
+        # The filter popup opens from the header's left-edge arrow zone
+        # (where the filter icon is painted); body clicks sort.
+        point = QPoint(header.sectionViewportPosition(3) + (8 if filter_popup else width // 3),
                        header.height() // 2)
         self.assertEqual(header.logicalIndexAt(point), 3)
         QTest.mouseClick(header.viewport(), Qt.LeftButton, Qt.NoModifier, point)
