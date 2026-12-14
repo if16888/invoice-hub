@@ -663,8 +663,8 @@ def _sync_review_hci(window) -> None:
     if shortcut is not None and detail is not None:
         missing = bool((getattr(window, "current_invoice", None) or {}).get("missing_extra"))
         shortcut.setText(
-            "Enter 通过并下一张 · E 添加材料 · G 加入报销组"
-            + (" · 当前还缺证明材料" if missing else "")
+            "Enter 通过 · E 材料 · G 入组"
+            + (" · 缺证明材料" if missing else "")
         )
 
 
@@ -697,14 +697,25 @@ def _enter_hci_continuous_review(window) -> None:
 
     upper = getattr(window, "left_upper_widget", None)
     filter_bar = getattr(window, "filter_bar_widget", None)
+    # The list is hidden in this mode, so list-scoped search and the
+    # column-filter button are dead controls in the top toolbar. Hide them
+    # and restore their prior visibility on exit; 加入目标/更多 stay.
+    search = getattr(window, "txt_search", None)
+    advanced = getattr(window, "btn_advanced_filter", None)
     window._hci_review_visibility_restore = {
         "upper": upper.isVisible() if upper is not None else True,
         "filter": filter_bar.isVisible() if filter_bar is not None else True,
+        "search": search.isVisible() if search is not None else True,
+        "advanced": advanced.isVisible() if advanced is not None else True,
     }
     if upper is not None:
         upper.hide()
     if filter_bar is not None:
         filter_bar.hide()
+    if search is not None:
+        search.hide()
+    if advanced is not None:
+        advanced.hide()
 
     bar = getattr(window, "hci_review_mode_bar", None)
     if bar is not None:
@@ -747,10 +758,17 @@ def _exit_hci_continuous_review(window) -> None:
 
     upper = getattr(window, "left_upper_widget", None)
     filter_bar = getattr(window, "filter_bar_widget", None)
+    restore_visibility = getattr(window, "_hci_review_visibility_restore", {}) or {}
     if upper is not None:
         upper.setVisible(True)
     if filter_bar is not None:
         filter_bar.setVisible(True)
+    search = getattr(window, "txt_search", None)
+    advanced = getattr(window, "btn_advanced_filter", None)
+    if search is not None:
+        search.setVisible(bool(restore_visibility.get("search", True)))
+    if advanced is not None:
+        advanced.setVisible(bool(restore_visibility.get("advanced", True)))
 
     bar = getattr(window, "hci_review_mode_bar", None)
     if bar is not None:
@@ -794,7 +812,7 @@ def apply_review_hci_v1(page: QWidget | None) -> None:
     btn_enter = make_button("连续审核", variant="primary")
     progress = QLabel("", bar)
     progress.setProperty("class", "SectionTitle")
-    shortcuts = QLabel("Enter 通过并下一张 · E 添加材料 · G 加入报销组", bar)
+    shortcuts = QLabel("Enter 通过 · E 材料 · G 入组", bar)
     shortcuts.setProperty("class", "SectionHint")
     btn_exit = make_button("退出连续审核", variant="secondary")
 
