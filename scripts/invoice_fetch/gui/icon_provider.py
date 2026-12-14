@@ -35,6 +35,7 @@ _FALLBACK = {
     "warning": QStyle.SP_MessageBoxWarning,
     "danger": QStyle.SP_MessageBoxCritical,
     "info": QStyle.SP_MessageBoxInformation,
+    "refresh": QStyle.SP_BrowserReload,
 }
 
 

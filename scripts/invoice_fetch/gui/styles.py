@@ -177,10 +177,10 @@ QToolButton#WorkbenchTopIconButton {
     border: 1px solid #E5EAF2;
     border-radius: 8px;
     padding: 0;
-    min-width: 34px;
-    max-width: 34px;
-    min-height: 34px;
-    max-height: 34px;
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 30px;
+    max-height: 30px;
 }
 QToolButton#WorkbenchTopIconButton:hover {
     background-color: #F8FAFC;
@@ -276,7 +276,7 @@ QFrame#ImportRecentEmptyState {
     border-radius: 0;
 }
 QLabel#EmptyStateIcon { color: #98A2B3; font-size: 22px; }
-QLabel#EmptyStateTitle { color: #344054; font-size: 13px; font-weight: 600; }
+QLabel#EmptyStateTitle { color: #344054; font-size: 15px; font-weight: 600; }
 QLabel#EmptyStateDescription { color: #667085; font-size: 12px; }
 QFrame#PageHeader {
     background: transparent;
@@ -686,14 +686,18 @@ QLabel.InfoPanel {
     font-weight: 400;
 }
 QToolButton.Disclosure {
-    color: #4B5563;
+    color: #2563EB;
     background: transparent;
     border: none;
-    padding: 4px 2px;
-    font-weight: 600;
+    border-radius: 6px;
+    padding: 0 4px;
+    min-height: 28px;
+    max-height: 28px;
+    font-weight: 500;
 }
 QToolButton.Disclosure:hover {
-    color: #111827;
+    background-color: #EFF6FF;
+    color: #1D4ED8;
 }
 QGroupBox {
     font-weight: bold;
@@ -1088,7 +1092,9 @@ QPushButton.TextBtn {
     background-color: transparent;
     color: #2563EB;
     border: none;
-    padding: 4px 2px;
+    padding: 0 6px;
+    min-height: 28px;
+    max-height: 28px;
 }
 QPushButton.TextBtn:hover {
     background-color: #EFF6FF;
@@ -1609,7 +1615,7 @@ QLabel.StatusHint[variant="muted"] {
 QLabel.EmptyTitle {
     color: #111827;
     font-size: 15px;
-    font-weight: bold;
+    font-weight: 600;
 }
 QLabel.EmptyDesc {
     color: #6B7280;
@@ -2205,7 +2211,7 @@ QFrame#WorkbenchTopToolbar {{
 QLabel[class="PageTitle"] {{
     color: {BASELINE_COLORS['text']};
     font-size: {DESIGN_V1_TYPE['page_title']}px;
-    font-weight: 700;
+    font-weight: 600;
 }}
 QLabel[class="PageHint"] {{
     color: {BASELINE_COLORS['muted']};

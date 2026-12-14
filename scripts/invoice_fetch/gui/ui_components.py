@@ -937,7 +937,7 @@ if _HAS_QT:
             return widget
 
     class MoreMenuButton(QToolButton):
-        """Small 34x34 menu trigger reused across pages."""
+        """Small 32x32 menu trigger reused across pages."""
 
         def __init__(self, text: str = "⋯", parent: QWidget | None = None) -> None:
             super().__init__(parent)
@@ -949,7 +949,7 @@ if _HAS_QT:
             self.setIcon(IconProvider.icon("more"))
             self.setToolButtonStyle(Qt.ToolButtonIconOnly)
             self.setPopupMode(QToolButton.InstantPopup)
-            self.setFixedSize(34, 34)
+            self.setFixedSize(32, 32)
 
     class LogDrawer(QFrame):
         """Simple host surface for the collapsible bottom log drawer."""

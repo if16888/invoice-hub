@@ -113,7 +113,7 @@ DESIGN_V1_METRICS = {
     "section_gap": 16,
     "workspace_gap": 12,
     "control_height": 32,
-    "toolbar_control_height": 28,
+    "toolbar_control_height": 32,
     "toolbar_height": 64,
     "sidebar_width": 208,
     "sidebar_compact_width": 64,
