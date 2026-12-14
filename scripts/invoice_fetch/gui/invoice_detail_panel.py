@@ -3370,6 +3370,9 @@ class InvoiceDetailPanel(QWidget):
 
         def core_value():
             value = ElidedValueLabel("—")
+            # Text-editing cursor on the fields that support double-click
+            # inline editing; the tooltip below repeats the gesture in words.
+            value.setCursor(Qt.IBeamCursor)
             return value
 
         self.lbl_core_number = core_value()

@@ -2823,11 +2823,16 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         feedback_layout = QHBoxLayout(self.claim_assignment_feedback)
         feedback_layout.setContentsMargins(0, 0, 0, 0)
         self.lbl_claim_assignment_feedback = ElidedTextLabel("", self.claim_assignment_feedback)
-        self.lbl_claim_assignment_feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        # Bound the message and keep the undo action next to it: stretching
+        # the label pushed 撤销归组 to the far-right corner of the window,
+        # far away from the "已加入：…" text it relates to.
+        self.lbl_claim_assignment_feedback.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        self.lbl_claim_assignment_feedback.setMaximumWidth(360)
         self.btn_undo_claim_assignment = make_button("撤销归组", variant="ghost")
         self.btn_undo_claim_assignment.clicked.connect(self._undo_claim_assignment)
-        feedback_layout.addWidget(self.lbl_claim_assignment_feedback, 1)
+        feedback_layout.addWidget(self.lbl_claim_assignment_feedback)
         feedback_layout.addWidget(self.btn_undo_claim_assignment)
+        feedback_layout.addStretch(1)
         self.statusBar().addWidget(self.claim_assignment_feedback, 1)
         self.claim_assignment_feedback.hide()
 
@@ -10323,7 +10328,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         issues = getattr(self, "_export_issue_ids", {})
         for key, button in self.export_fix_buttons.items():
             count = len(issues.get(key, ()))
-            button.setText(f"处理 {count} 张")
+            # The row already shows the count in its value column; repeating
+            # it here produced "待处理 2 张（不导出） 处理 2 张". Keep the
+            # action verb short and carry the count in tooltip/accessible
+            # name instead.
+            button.setText("去处理")
+            button.setToolTip(f"在审核页查看这 {count} 张记录")
             button.setAccessibleName(f"处理{button.parentWidget().lbl_label.text()}，{count} 张")
             button.setVisible(count > 0)
         self.btn_export_business_issues.setVisible(bool(issues.get("business")))

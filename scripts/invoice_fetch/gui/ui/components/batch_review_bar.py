@@ -49,7 +49,11 @@ class BatchReviewBar(QFrame):
         self.hide()
 
     def set_selection(self, count: int, amounts: str) -> None:
-        self.summary.setText(f"已选择 {count} 张（已加载记录）｜{amounts}")
+        # The footer status line already reports "已选中 N 张｜合计 …";
+        # repeat only what is unique to this bar: the scope (loaded rows)
+        # and the amount, while the buttons carry the count.
+        self.summary.setText(f"已加载记录 · 所选金额 {amounts}")
+        self.summary.setToolTip("只作用于当前已加载的列表行；下拉选择可按筛选结果处理")
         self.approve.setText(f"通过所选 ({count})")
         visible = count > 1
         if visible == self.isHidden():
