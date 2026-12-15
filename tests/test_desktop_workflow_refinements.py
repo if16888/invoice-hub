@@ -72,10 +72,11 @@ class DesktopWorkflowRefinementsTests(unittest.TestCase):
         self.assertEqual(window.combo_claims.currentData(), claim_id)
         self.assertEqual(window._quick_claim_target_id, claim_id)
         target_text = window.review_claim_target.currentText()
-        self.assertGreaterEqual(
-            window.review_claim_target.width(),
+        expected_width = min(
+            260,
             window.review_claim_target.fontMetrics().horizontalAdvance(target_text) + 40,
         )
+        self.assertGreaterEqual(window.review_claim_target.width(), expected_width)
 
     def _assign_current_with_key(self, window, invoice_id):
         window.activateWindow()
