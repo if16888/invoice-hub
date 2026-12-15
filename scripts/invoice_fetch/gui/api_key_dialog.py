@@ -40,7 +40,7 @@ class ApiKeyDialog(QDialog):
         guidance = QLabel(
             "Key 将安全保存到 Windows 凭据管理器。\n"
             "不会写入 config.json，也不会进入诊断包。"
-            + ("\n输入新 Key 将替换现有凭据。" if has_existing_key else "")
+            + ("\n输入新 Key 将替换现有凭据" if has_existing_key else "")
         )
         guidance.setWordWrap(True)
         guidance.setProperty("class", "SectionHint")

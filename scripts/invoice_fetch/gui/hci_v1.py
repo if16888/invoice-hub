@@ -463,7 +463,7 @@ def _sync_dashboard_hci(window, metrics=None) -> None:
     health = getattr(window, "lbl_overview_health", None)
     if health is not None:
         health.setText(
-            f"可导出 {counts['export_ready']} 组" if counts['export_ready'] else "当前还没有可直接导出的报销组。"
+            f"可导出 {counts['export_ready']} 组" if counts['export_ready'] else "当前还没有可直接导出的报销组"
         )
 
 
@@ -1826,7 +1826,12 @@ def _sync_import_primary_bridge(window) -> None:
         # interacts only with the HCI button.
         legacy.setText("开始扫描")
         visible.setText("同步新邮件")
-        visible.setToolTip("只检查上次同步之后的新邮件")
+        busy = str(legacy.property("busy") or "").lower() == "true"
+        has_accounts = bool(getattr(window, "mail_account_checkboxes", []) or [])
+        visible.setToolTip(
+            "先添加并启用邮箱账户" if not has_accounts and not busy
+            else "只检查上次同步之后的新邮件"
+        )
     visible.setEnabled(legacy.isEnabled())
     legacy.hide()
 

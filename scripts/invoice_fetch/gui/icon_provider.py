@@ -53,11 +53,11 @@ class IconProvider:
     def icon(cls, semantic: str) -> QIcon:
         svg_path = _ASSETS_ICONS / f"{semantic}.svg"
         if svg_path.exists():
-            from .dark_mode import dark_stylesheet, prefers_dark
+            from .dark_mode import dark_active, dark_stylesheet
 
             if QApplication.instance() is None:
                 return QIcon(str(svg_path))
-            key = (semantic, prefers_dark())
+            key = (semantic, dark_active())
             if key in cls._cache:
                 return QIcon(cls._cache[key])
             from PySide6.QtCore import QByteArray, Qt

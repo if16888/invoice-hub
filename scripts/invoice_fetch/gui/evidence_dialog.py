@@ -72,8 +72,8 @@ class EvidenceDialog(QDialog):
                 self.table.setItem(row, column, cell)
         layout.addWidget(self.table)
         self.empty_hint = QLabel(
-            "没有符合搜索条件的材料。请清空或修改搜索内容以恢复列表。" if self._sources else
-            "暂无可复用材料。请先用发票详情中的“添加 / 补充”导入证明文件。"
+            "没有符合搜索条件的材料。请清空或修改搜索内容以恢复列表" if self._sources else
+            "暂无可复用材料。请先用发票详情中的“添加 / 补充”导入证明文件"
         )
         self.empty_hint.setWordWrap(True)
         self.empty_hint.setVisible(not self._sources)

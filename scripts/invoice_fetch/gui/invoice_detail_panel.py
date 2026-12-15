@@ -1674,7 +1674,7 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-            self.lbl_closing_desc.setText("注意 关键字段缺失，请在上方表单中补全。")
+            self.lbl_closing_desc.setText("注意 关键字段缺失，请在上方表单中补全")
 
 
 
@@ -2121,7 +2121,7 @@ class InvoiceDetailPanel(QWidget):
         self.reimbursement_scroll.viewport().setProperty('surfaceRole', 'content')
         reimbursement_layout = QVBoxLayout(reimbursement_content)
         reimbursement_layout.setContentsMargins(8, 8, 8, 8)
-        self.claim_empty_hint = QLabel("暂无报销组。可先新建报销组，再将当前发票加入报销。")
+        self.claim_empty_hint = QLabel("暂无报销组。可先新建报销组，再将当前发票加入报销")
         self.claim_empty_hint.setWordWrap(True)
         self.claim_empty_hint.setProperty("class", "SectionHint")
         self.claim_empty_hint.setProperty("variant", "compact")
@@ -2147,7 +2147,7 @@ class InvoiceDetailPanel(QWidget):
         contract_placeholder_layout.setSpacing(6)
         contract_title = QLabel("关联合同")
         contract_title.setProperty("class", "SectionTitle")
-        contract_hint = QLabel("当前版本暂未接入合同数据，后续将在这里显示匹配结果与关联操作。")
+        contract_hint = QLabel("当前版本暂未接入合同数据，后续将在这里显示匹配结果与关联操作")
         contract_hint.setWordWrap(True)
         contract_hint.setProperty("class", "SectionHint")
         contract_placeholder_layout.addWidget(contract_title)
@@ -4520,7 +4520,7 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-        self.txt_note.setPlaceholderText("可填写报销说明、事项背景、客户/项目等。")
+        self.txt_note.setPlaceholderText("可填写报销说明、事项背景、客户/项目等")
 
 
 

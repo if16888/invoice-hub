@@ -113,7 +113,7 @@ def apply_dialog_shell(dialog, layout: QVBoxLayout, title: str, hint: str = "",
         heading.setWordWrap(True)
         layout.insertWidget(0, heading)
     if hint:
-        description = QLabel(hint, dialog)
+        description = QLabel(hint.removesuffix("。"), dialog)
         description.setTextFormat(Qt.PlainText)
         description.setWordWrap(True)
         description.setProperty("class", "DialogHint")

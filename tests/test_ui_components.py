@@ -73,6 +73,19 @@ class TestIHDSReferenceComponents(unittest.TestCase):
         self.assertIn(COLOR_TOKENS["app_background"], stylesheet)
         self.assertIn(COLOR_TOKENS["accent"], stylesheet)
 
+    def test_header_and_hint_drop_terminal_period(self):
+        from scripts.invoice_fetch.gui.ui_components import PageHeader, SectionCard
+
+        header = PageHeader("系统设置", "按分类管理邮箱。")
+        self.assertEqual(header.lbl_subtitle.text(), "按分类管理邮箱")
+        header.set_subtitle("新的说明。")
+        self.assertEqual(header.lbl_subtitle.text(), "新的说明")
+
+        card = SectionCard("报销组", hint="选择本次报销。")
+        self.assertEqual(card.lbl_hint.text(), "选择本次报销")
+        card.set_hint("新的提示。")
+        self.assertEqual(card.lbl_hint.text(), "新的提示")
+
     def test_empty_state_icon_is_hidden_without_an_explicit_icon(self):
         from scripts.invoice_fetch.gui.ui_components import EmptyStateCard
 

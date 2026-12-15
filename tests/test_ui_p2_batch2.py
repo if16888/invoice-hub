@@ -45,7 +45,7 @@ class P2Batch2Tests(unittest.TestCase):
                 self.assertEqual(window.shortcut_zoom_reset.key(), QKeySequence("Ctrl+0"))
                 window._refresh_zoom_percent()
                 self.assertEqual(window.btn_zoom_100.text(), "100%")
-                self.assertIn("Ctrl + 0", window.btn_zoom_100.toolTip())
+                self.assertIn("Ctrl+0", window.btn_zoom_100.toolTip())
             finally:
                 window.db.close()
                 window.hide()

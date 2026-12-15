@@ -16,13 +16,13 @@ def forget_connection_result(window, account: dict) -> None:
 
 def connection_feedback(window, account: dict, has_credential: bool) -> tuple[str, str, str]:
     if not account.get("enabled", True):
-        return "已停用", "ignored", "账号已停用，未验证连接。"
+        return "已停用", "ignored", "账号已停用，未验证连接"
     if not has_credential:
         forget_connection_result(window, account)
-        return "需要授权", "review", "缺少授权码，尚未连接邮箱。请先补充授权码，再测试连接。"
+        return "需要授权", "review", "缺少授权码，尚未连接邮箱。请先补充授权码，再测试连接"
     result = getattr(window, "_mailbox_connection_results", {}).get(_identity(account))
     if result is None:
-        return "尚未验证", "muted", "授权码已保存；尚未验证远端登录，请点击“测试连接”。"
+        return "尚未验证", "muted", "授权码已保存；尚未验证远端登录，请点击“测试连接”"
     success, message = result
     if success is None:
         return "测试中", "muted", message
@@ -46,7 +46,7 @@ def test_mailbox_connection(window, account: dict) -> None:
         window._settings_mailbox_test_contexts = {}
 
     if not account.get("enabled", True):
-        window._mailbox_connection_results[identity] = (False, "账号已停用，不能测试连接。")
+        window._mailbox_connection_results[identity] = (False, "账号已停用，不能测试连接")
         window._refresh_settings_mailbox_page()
         return
 
@@ -56,13 +56,13 @@ def test_mailbox_connection(window, account: dict) -> None:
             return
 
     if not email or not server:
-        window._mailbox_connection_results[identity] = (False, "测试连接失败：当前账号缺少邮箱地址或 IMAP 服务器。")
+        window._mailbox_connection_results[identity] = (False, "测试连接失败：当前账号缺少邮箱地址或 IMAP 服务器")
         window._refresh_settings_mailbox_page()
         return
     if window._infer_mail_provider(email, server) == "outlook":
         window._mailbox_connection_results[identity] = (
             False,
-            "测试连接失败：Outlook 需要 OAuth2/XOAUTH2，当前版本不支持授权码直连。",
+            "测试连接失败：Outlook 需要 OAuth2/XOAUTH2，当前版本不支持授权码直连",
         )
         window._refresh_settings_mailbox_page()
         return
@@ -80,13 +80,13 @@ def test_mailbox_connection(window, account: dict) -> None:
         window._refresh_settings_mailbox_page()
         return
     if not auth_code:
-        window._mailbox_connection_results[identity] = (False, "测试连接失败：缺少授权码，请先补充凭据。")
+        window._mailbox_connection_results[identity] = (False, "测试连接失败：缺少授权码，请先补充凭据")
         window._refresh_settings_mailbox_page()
         return
     try:
         port = int(imap.get("port") or 993)
     except (TypeError, ValueError):
-        window._mailbox_connection_results[identity] = (False, "测试连接失败：IMAP 端口不是有效数字。")
+        window._mailbox_connection_results[identity] = (False, "测试连接失败：IMAP 端口不是有效数字")
         window._refresh_settings_mailbox_page()
         return
 
