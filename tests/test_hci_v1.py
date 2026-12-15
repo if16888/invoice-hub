@@ -295,6 +295,10 @@ class HciV1DesktopTests(unittest.TestCase):
                     window.btn_hci_sync_new_mail.text(),
                     {"同步新邮件", "补授权码"},
                 )
+                # Fresh profile has no enabled mailbox, so the sync CTA must
+                # not present a dead-end primary action.
+                self.assertFalse(window.btn_hci_sync_new_mail.isEnabled())
+                self.assertIn("添加并启用", window.btn_hci_sync_new_mail.toolTip())
                 self.assertIs(
                     window.import_mail_command_bar.primary_action,
                     window.btn_hci_sync_new_mail,

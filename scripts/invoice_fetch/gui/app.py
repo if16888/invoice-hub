@@ -311,9 +311,9 @@ class QueueBadgeDelegate(QStyledItemDelegate):
             style.drawControl(QStyle.CE_ItemViewItem, text_option, painter, option.widget)
             return
 
-        from .dark_mode import DARK_COLOR_MAP, prefers_dark
+        from .dark_mode import DARK_COLOR_MAP, dark_active
 
-        colors = DARK_COLOR_MAP if prefers_dark() else {}
+        colors = DARK_COLOR_MAP if dark_active() else {}
         fill = QColor(colors.get(badge["fill"].upper(), badge["fill"]))
         stroke = QColor(colors.get(badge["stroke"].upper(), badge["stroke"]))
         text_color = QColor(colors.get(badge["text"].upper(), badge["text"]))
@@ -704,7 +704,7 @@ class SingleTaskAiProfileDialog(QDialog):
         provider = self.combo_provider.currentText().strip()
         model = self.txt_model.text().strip()
         if not provider or not model:
-            QMessageBox.warning(self, "AI 配置不完整", "请先填写 Provider 和模型。")
+            QMessageBox.warning(self, "AI 配置不完整", "请先选择 AI 服务并填写模型。")
             return
         profile = dict(self._source_profile)
         profile.update(
@@ -1418,7 +1418,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         else:
             nav_collapsed = bool(self._nav_collapsed_manual)
         self._nav_compact = nav_collapsed
-        self.txt_search.setPlaceholderText("搜索票号、销售方或金额   Ctrl + F")
+        self.txt_search.setPlaceholderText("搜索票号、销售方或金额  Ctrl+F")
         self.txt_search.setToolTip("搜索票号、销售方、购买方、金额或邮件主题（Ctrl+F）")
         nav_width = (
             SIDEBAR_COLLAPSED_WIDTH
@@ -1936,7 +1936,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         action_layout.setSpacing(8)
 
         self.txt_search = QLineEdit(self.workbench_top_toolbar)
-        self.txt_search.setPlaceholderText("搜索发票号 / 销售方 / 购买方 / 金额 / 邮件主题    Ctrl + F")
+        self.txt_search.setPlaceholderText("搜索发票号 / 销售方 / 购买方 / 金额 / 邮件主题  Ctrl+F")
         self.txt_search.setClearButtonEnabled(True)
         self.txt_search.addAction(IconProvider.icon("search"), QLineEdit.LeadingPosition)
         self.txt_search.textChanged.connect(self._schedule_invoice_reload)
@@ -2263,10 +2263,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         self._ledger_font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
         self._ledger_font.setPixelSize(12)
-        from .dark_mode import dark_stylesheet, prefers_dark
-
-        secondary = DESIGN_V1_COLORS["muted"]
-        self._ledger_secondary_color = QColor(dark_stylesheet(secondary) if prefers_dark() else secondary)
+        self._ledger_secondary_color = self._ledger_secondary_qcolor()
         self.table = QTableWidget()
         self.table.setColumnCount(len(VISIBLE_COLUMN_DEFINITIONS))
         self.table.setHorizontalHeaderLabels([label for _key, label in VISIBLE_COLUMN_DEFINITIONS])
@@ -4373,7 +4370,17 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             default_requires_auth = bool(default_acc and not has_auth_code(default_acc.get("address", "")))
             if hasattr(self, "btn_import_scan_selected"):
                 self.btn_import_scan_selected.setText("补授权码" if default_requires_auth else "开始扫描")
-                self.btn_import_scan_selected.setToolTip("先补充默认邮箱授权码" if default_requires_auth else "扫描选中的邮箱账号")
+                if default_requires_auth:
+                    scan_tip = "先补充默认邮箱授权码"
+                elif not accounts:
+                    scan_tip = "先添加并启用邮箱账户"
+                else:
+                    scan_tip = "扫描选中的邮箱账号"
+                self.btn_import_scan_selected.setToolTip(scan_tip)
+                # With no enabled account the primary action cannot succeed;
+                # keep it visible but disabled instead of offering a dead end.
+                if str(self.btn_import_scan_selected.property("busy") or "").lower() != "true":
+                    self.btn_import_scan_selected.setEnabled(bool(accounts))
             if hasattr(self, "import_mail_accounts_card") and default_acc:
                 default_label = str(default_acc.get("name") or default_acc.get("address") or "邮箱扫描").strip()
                 self.import_mail_accounts_card.set_title(default_label)
@@ -4666,9 +4673,22 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             last_scan = self._format_scan_result_for_people(self._last_scan_summary).replace("最近扫描：", "")
         if hasattr(self, "lbl_settings_runtime"):
             self.lbl_settings_runtime.setText(
-                f"数据库：{db_file}\n日志目录：{RUNTIME_DIR / 'logs'}\n"
+                "数据库：本机应用数据库（点下方“打开数据目录”）\n"
+                "日志目录：本机日志目录（点下方“打开日志目录”）\n"
                 f"最近扫描：{last_scan}\n最近错误：{getattr(self.db, 'last_error', '') or '无'}"
             )
+            # Keep full paths one hover away, matching the data page below;
+            # screenshots/feedback of this page should not expose them.
+            runtime_values = getattr(self.lbl_settings_runtime, "values", None)
+            if isinstance(runtime_values, dict):
+                if "数据库" in runtime_values:
+                    runtime_values["数据库"].setToolTip(str(db_file))
+                if "日志目录" in runtime_values:
+                    runtime_values["日志目录"].setToolTip(str(RUNTIME_DIR / "logs"))
+            else:
+                self.lbl_settings_runtime.setToolTip(
+                    f"数据库：{db_file}\n日志目录：{RUNTIME_DIR / 'logs'}"
+                )
         if hasattr(self, "lbl_settings_privacy"):
             self.lbl_settings_privacy.setText("敏感信息仍由系统凭据管理器保存；配置文件与日志只保留脱敏内容。")
         if hasattr(self, "lbl_settings_data"):
@@ -5424,7 +5444,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             # It reappears (enabled) as soon as a profile exists below.
             self.btn_settings_ai_test.setVisible(False)
             self.btn_settings_ai_test.setEnabled(False)
-            self.btn_settings_ai_test.setToolTip("请先配置 AI Provider 和模型，再校验本地配置。")
+            self.btn_settings_ai_test.setToolTip("请先配置 AI 服务和模型，再校验本地配置。")
             self.settings_ai_more.setVisible(False)
             self._settings_ai_current_profile_id = ""
             self.lbl_settings_ai_provider.setText("—")
@@ -5443,7 +5463,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_settings_ai_test.setVisible(True)
         self.btn_settings_ai_test.setEnabled(True)
         self.btn_settings_ai_test.setToolTip(
-            "仅校验本地 Provider、模型和 API Key 配置；远端连接将在首次使用时确认。"
+            "仅校验本地 AI 服务、模型和 API Key 配置；远端连接将在首次使用时确认。"
         )
         self.btn_settings_ai_test.setProperty("variant", "primary")
         self.settings_ai_more.setVisible(True)
@@ -5540,7 +5560,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 QMessageBox.information(
                     self,
                     "AI 保持未启用",
-                    "未检测到该 Provider 的 API Key（环境变量或 Windows 凭据管理器）。"
+                    "未检测到该 AI 服务的 API Key（环境变量或 Windows 凭据管理器）。"
                     "请先配置 API Key，再启用 AI。",
                 )
             else:
@@ -5563,7 +5583,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         current = self._current_settings_ai_profile() or {}
         provider = str(current.get("provider") or "").strip()
         if not provider:
-            QMessageBox.warning(self, "未选择 Provider", "请先选择 AI Provider。")
+            QMessageBox.warning(self, "未选择 AI 服务", "请先选择 AI 服务。")
             return
         profile_id = str(current.get("profile_id") or getattr(self, "_settings_ai_current_profile_id", "") or f"desktop-{provider}")
         dialog = ApiKeyDialog(provider, self, has_existing_key=has_ai_api_key(provider, profile_id=profile_id))
@@ -5594,7 +5614,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         model = str(current.get("model") or "").strip()
         profile_id = str(current.get("profile_id") or getattr(self, "_settings_ai_current_profile_id", "") or f"desktop-{provider}")
         if not provider or not model:
-            QMessageBox.warning(self, "AI 配置不完整", "请先通过“编辑配置”补全 Provider 和模型。")
+            QMessageBox.warning(self, "AI 配置不完整", "请先通过“编辑配置”补全 AI 服务和模型。")
             return
         if not has_ai_api_key(provider, profile_id=profile_id):
             self.lbl_settings_ai_failure_status.setText("失败状态：未检测到可用 API Key，无法进行本地连通性预检。")
@@ -6295,8 +6315,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         # Container widget (not a bare layout): the settings baseline
         # migration rebuilds this page into a StructuredSettingsSurface and
-        # only carries collected action widgets into its footer, so the
-        # theme row must be a collectable widget to survive migration.
+        # extracts this combo into the field grid (not the action footer).
         theme_widget = QWidget(privacy_tab)
         theme_widget.setObjectName("SettingsThemeRow")
         theme_row = QHBoxLayout(theme_widget)
@@ -6579,9 +6598,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         ai_editor_layout.setSpacing(8)
         self.settings_ai_detail_panel = ReadOnlyDetailPanel(
             "AI 配置详情",
-            hint="默认只读展示 Provider、模型、Key 健康和会话状态；编辑配置统一进入单任务弹窗。",
+            hint="默认只读展示 AI 服务、模型、Key 健康和会话状态；编辑配置统一进入单任务弹窗。",
         )
-        self.lbl_settings_ai_provider = self.settings_ai_detail_panel.add_row("Provider", "—")
+        self.lbl_settings_ai_provider = self.settings_ai_detail_panel.add_row("AI 服务", "—")
         self.lbl_settings_ai_model = self.settings_ai_detail_panel.add_row("模型", "—")
         self.lbl_settings_ai_enabled = self.settings_ai_detail_panel.add_row("启用状态", "未启用")
         self.lbl_settings_ai_session_state = self.settings_ai_detail_panel.add_row("会话状态", "无可用会话")
@@ -6604,7 +6623,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_settings_ai_configure_key = make_button("更新 Key", variant="secondary")
         self.btn_settings_ai_configure_key.clicked.connect(self._configure_settings_ai_key)
         self.btn_settings_ai_test = make_button("校验配置", variant="secondary")
-        self.btn_settings_ai_test.setToolTip("仅校验本地 Provider、模型和 API Key 配置；远端连接将在首次使用时确认。")
+        self.btn_settings_ai_test.setToolTip("仅校验本地 AI 服务、模型和 API Key 配置；远端连接将在首次使用时确认。")
         self.btn_settings_ai_test.clicked.connect(self._validate_settings_ai_configuration)
         self.btn_settings_ai_clear_key = make_button("清除 Key", variant="secondary")
         self.btn_settings_ai_clear_key.setParent(ai_editor)
@@ -6746,6 +6765,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self._refresh_settings_page()
         return page
 
+    def _ledger_secondary_qcolor(self) -> QColor:
+        """Resolve the invoice-number foreground for the currently active theme."""
+        from .dark_mode import dark_active, dark_stylesheet
+
+        secondary = DESIGN_V1_COLORS["muted"]
+        return QColor(dark_stylesheet(secondary) if dark_active() else secondary)
+
     def _set_app_theme_from_settings(self, dark: bool) -> None:
         """Apply the 外观 setting immediately and persist it for next launch."""
         from .dark_mode import set_app_theme
@@ -6755,6 +6781,16 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         settings = workbench_settings()
         settings.setValue("theme/dark", bool(dark))
         sync_workbench_settings(settings)
+        # Invoice numbers carry an explicit foreground brush; refresh those
+        # brushes so the visible table follows the runtime theme switch.
+        self._ledger_secondary_color = self._ledger_secondary_qcolor()
+        table = getattr(self, "table", None)
+        if table is not None:
+            for row in range(table.rowCount()):
+                item = table.item(row, 5)
+                if item is not None and item.text():
+                    item.setForeground(self._ledger_secondary_color)
+            table.viewport().update()
 
     def _set_settings_mode(self, mode: str) -> None:
         if not hasattr(self, "settings_mode_stack"):
@@ -8392,7 +8428,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     elif col == 4 and seller:
                         item.setToolTip(seller)
                     elif col == 5 and inv_num:
-                        item.setForeground(self._ledger_secondary_color)
+                        item.setForeground(self._ledger_secondary_qcolor())
                         item.setToolTip(inv_num)
                     elif col == 6:
                         item.setToolTip(

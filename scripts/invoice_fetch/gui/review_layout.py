@@ -704,7 +704,7 @@ def _compact_cross_workflow_actions(window) -> None:
 
     search = getattr(window, "txt_search", None)
     if search is not None:
-        search.setPlaceholderText("搜索票号、销售方或金额   Ctrl + F")
+        search.setPlaceholderText("搜索票号、销售方或金额  Ctrl+F")
         search.setAccessibleName("搜索发票")
 
     if toolbar_layout is not None:

@@ -17,6 +17,28 @@ class DarkModeTests(unittest.TestCase):
         self.assertIn("#2A3038", dark)
         self.assertNotIn("#FFFFFF", dark)
 
+    def test_dark_stylesheet_swaps_light_icon_assets_once(self):
+        from scripts.invoice_fetch.gui.dark_mode import dark_stylesheet
+
+        light = 'image: url("/icons/chevron_down.svg"); image: url("/icons/checkbox_checked.svg");'
+        dark = dark_stylesheet(light)
+        self.assertIn("chevron_down_dark.svg", dark)
+        self.assertIn("checkbox_checked_dark.svg", dark)
+        self.assertNotIn("chevron_down_dark_dark.svg", dark)
+        # Already-dark asset names stay untouched.
+        self.assertEqual(dark_stylesheet(dark), dark)
+
+    def test_dark_active_follows_runtime_override(self):
+        from scripts.invoice_fetch.gui import dark_mode
+
+        try:
+            dark_mode.set_app_theme(None, True)
+            self.assertTrue(dark_mode.dark_active())
+            dark_mode.set_app_theme(None, False)
+            self.assertFalse(dark_mode.dark_active())
+        finally:
+            dark_mode.set_app_theme(None, False)
+
     def test_theme_is_opt_in_via_environment(self):
         from scripts.invoice_fetch.gui import dark_mode
 

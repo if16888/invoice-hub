@@ -1826,7 +1826,12 @@ def _sync_import_primary_bridge(window) -> None:
         # interacts only with the HCI button.
         legacy.setText("开始扫描")
         visible.setText("同步新邮件")
-        visible.setToolTip("只检查上次同步之后的新邮件")
+        busy = str(legacy.property("busy") or "").lower() == "true"
+        has_accounts = bool(getattr(window, "mail_account_checkboxes", []) or [])
+        visible.setToolTip(
+            "先添加并启用邮箱账户" if not has_accounts and not busy
+            else "只检查上次同步之后的新邮件"
+        )
     visible.setEnabled(legacy.isEnabled())
     legacy.hide()
 

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFormLayout,
     QFrame,
@@ -923,12 +924,6 @@ def _collect_actions(page: QWidget) -> list[QWidget]:
     for widget in page.findChildren(QToolButton):
         if widget.objectName() == "WorkbenchTopIconButton" and widget not in actions:
             actions.append(widget)
-    # Named non-button controls that must survive the surface migration
-    # (currently the 外观 theme selector on the privacy page) ride along
-    # into the footer, ahead of the push buttons.
-    for widget in page.findChildren(QWidget):
-        if widget.objectName() == "SettingsThemeRow" and widget not in actions:
-            actions.insert(0, widget)
     return actions
 
 
@@ -959,6 +954,7 @@ class StructuredSettingsSurface(QFrame):
         root.addWidget(_divider(self))
 
         form = QFormLayout()
+        self._form_layout = form
         form.setContentsMargins(0, 0, 0, 0)
         form.setHorizontalSpacing(16)
         form.setVerticalSpacing(10)
@@ -1031,6 +1027,17 @@ class StructuredSettingsSurface(QFrame):
     def text(self) -> str:
         return self._raw_text
 
+    def add_control_row(self, label_text: str, widget: QWidget) -> None:
+        """Add an interactive control as a normal field row (not a footer action)."""
+        widget.setParent(self)
+        self._form_layout.addRow(label_text, widget)
+        label = self._form_layout.labelForField(widget)
+        if label is not None:
+            label.setFixedWidth(FIELD_LABEL_WIDTH)
+            label.setProperty("class", "SettingsFieldKey")
+            _repolish(label)
+        widget.show()
+
     def set_value(self, key: str, value: str) -> None:
         label = self.values.get(key)
         if label is None:
@@ -1065,8 +1072,18 @@ def _migrate_info_page(window, index: int, title: str, hint: str, attr: str, fie
     page.setProperty("settingsBaselineMigrated", True)
     old_source = getattr(window, attr, None)
     actions = _collect_actions(page)
+    # The 外观 selector is a field, not a footer action: extract its combo so
+    # migration can place it in the form grid instead of beside the buttons.
+    theme_row = page.findChild(QWidget, "SettingsThemeRow")
+    theme_combo = theme_row.findChild(QComboBox) if theme_row is not None else None
+    preserve = set(actions)
+    if theme_combo is not None:
+        preserve.add(theme_combo)
     layout = page.layout() or QVBoxLayout(page)
-    _clear_layout(layout, set(actions))
+    _clear_layout(layout, preserve)
+    if theme_row is not None:
+        theme_row.hide()
+        theme_row.deleteLater()
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(16)
     layout.setAlignment(Qt.AlignTop)
@@ -1074,6 +1091,8 @@ def _migrate_info_page(window, index: int, title: str, hint: str, attr: str, fie
     surface = StructuredSettingsSurface(title, hint, fields, page)
     if old_source is not None and hasattr(old_source, "text"):
         surface.setText(old_source.text())
+    if theme_combo is not None:
+        surface.add_control_row("外观", theme_combo)
     surface.set_actions(actions)
     layout.addWidget(surface, 0, Qt.AlignTop)
     layout.addStretch(1)
@@ -1193,7 +1212,7 @@ def _migrate_ai_page(window) -> None:
     credential_store.setToolTip("Windows 凭据管理器")
     window.lbl_settings_ai_credential_store = credential_store
     _add_section(root, surface, "当前配置", [
-        ("Provider", window.lbl_settings_ai_provider),
+        ("AI 服务", window.lbl_settings_ai_provider),
         ("模型", window.lbl_settings_ai_model),
         ("AI 状态", window.lbl_settings_ai_enabled),
         ("API Key", window.lbl_settings_ai_key_status),
@@ -1229,7 +1248,7 @@ def _migrate_ai_page(window) -> None:
     empty_action.clicked.connect(window._open_edit_ai_profile_dialog)
     empty_state.set_action(empty_action)
 
-    # No validation action in the empty state: there is no Provider/model/
+    # No validation action in the empty state: there is no service/model/
     # API-key configuration to validate yet, and a disabled button under
     # the primary CTA only adds noise. The footer 校验配置 appears (enabled)
     # as soon as a profile exists.

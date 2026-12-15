@@ -128,11 +128,24 @@ def _dark_active() -> bool:
     return initial_dark()
 
 
+def dark_active() -> bool:
+    """Return the currently effective theme, including runtime/settings choices."""
+    return _dark_active()
+
+
 def dark_stylesheet(base: str) -> str:
     """Map the canonical light stylesheet literals onto dark surfaces."""
     # One pass also handles lowercase local QSS without remapping a replacement.
-    return re.sub(r"#[0-9a-fA-F]{6}\b", lambda match: DARK_COLOR_MAP.get(
+    themed = re.sub(r"#[0-9a-fA-F]{6}\b", lambda match: DARK_COLOR_MAP.get(
         match.group().upper(), match.group()), base)
+    # Runtime toggles reuse the cached light stylesheet, whose QSS image URLs
+    # still point at light-only chevron/check assets; swap those filenames too.
+    return (
+        themed.replace("chevron_down.svg", "chevron_down_dark.svg")
+        .replace("chevron_up.svg", "chevron_up_dark.svg")
+        .replace("checkbox_checked.svg", "checkbox_checked_dark.svg")
+        .replace("checkbox_partial.svg", "checkbox_partial_dark.svg")
+    )
 
 
 class _DarkStyleFilter(QObject):
@@ -258,6 +271,7 @@ def apply_app_theme(app) -> bool:
 __all__ = [
     "DARK_COLOR_MAP",
     "apply_app_theme",
+    "dark_active",
     "set_app_theme",
     "is_dark",
     "initial_dark",

@@ -165,7 +165,7 @@ class TestWorkbenchShellIntegration(unittest.TestCase):
                 self.assertTrue(window.workbench_top_toolbar.isVisible())
                 self.assertEqual(window.workbench_top_toolbar.objectName(), "WorkbenchTopToolbar")
                 self.assertEqual(window.txt_search.parentWidget(), window.workbench_top_toolbar)
-                self.assertIn("Ctrl + F", window.txt_search.placeholderText())
+                self.assertIn("Ctrl+F", window.txt_search.placeholderText())
                 self.assertNotEqual(window.btn_import_local.property("emphasis"), "primary")
                 self.assertFalse(window.btn_mobile_upload.isVisible())
                 # Cross-workflow actions remain in More and the sidebar so

@@ -23,10 +23,10 @@ INVOICE_ROW_ROLE = int(Qt.UserRole) + 68
 
 
 def _paint_color(role: str) -> QColor:
-    from .dark_mode import DARK_COLOR_MAP, prefers_dark
+    from .dark_mode import DARK_COLOR_MAP, dark_active
 
     value = DESIGN_V1_COLORS[role]
-    return QColor(DARK_COLOR_MAP.get(value.upper(), value) if prefers_dark() else value)
+    return QColor(DARK_COLOR_MAP.get(value.upper(), value) if dark_active() else value)
 
 
 class SelectionSurfaceDelegate(QStyledItemDelegate):
@@ -49,11 +49,11 @@ class SelectionSurfaceDelegate(QStyledItemDelegate):
         focused = bool(option.state & QStyle.StateFlag.State_HasFocus)
         super().paint(painter, self.normalized_option(option), index)
         if header is not None:
-            from .dark_mode import dark_stylesheet, prefers_dark
+            from .dark_mode import dark_active, dark_stylesheet
 
             painter.save()
             color = DESIGN_V1_COLORS["muted"]
-            painter.setPen(QColor(dark_stylesheet(color) if prefers_dark() else color))
+            painter.setPen(QColor(dark_stylesheet(color) if dark_active() else color))
             font = painter.font()
             font.setPixelSize(12)
             font.setBold(False)
