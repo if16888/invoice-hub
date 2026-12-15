@@ -73,6 +73,17 @@ class TestIHDSReferenceComponents(unittest.TestCase):
         self.assertIn(COLOR_TOKENS["app_background"], stylesheet)
         self.assertIn(COLOR_TOKENS["accent"], stylesheet)
 
+    def test_empty_state_icon_is_hidden_without_an_explicit_icon(self):
+        from scripts.invoice_fetch.gui.ui_components import EmptyStateCard
+
+        card = EmptyStateCard("还没有内容", "先添加一条记录")
+        self.assertTrue(card.lbl_icon.isHidden())
+        self.assertEqual(card.lbl_icon.text(), "")
+
+        card.set_content("还没有内容", "先添加一条记录", icon="!")
+        self.assertFalse(card.lbl_icon.isHidden())
+        self.assertEqual(card.lbl_icon.text(), "!")
+
 
 if __name__ == "__main__":
     unittest.main()

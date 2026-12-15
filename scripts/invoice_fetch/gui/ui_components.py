@@ -615,9 +615,10 @@ if _HAS_QT:
             layout = QVBoxLayout(self)
             layout.setContentsMargins(14, 14, 14, 14)
             layout.setSpacing(8)
-            self.lbl_icon = QLabel("○")
+            self.lbl_icon = QLabel("")
             self.lbl_icon.setObjectName("EmptyStateIcon")
             self.lbl_icon.setAlignment(Qt.AlignCenter)
+            self.lbl_icon.setVisible(False)
             self.lbl_title = QLabel(title)
             self.lbl_title.setObjectName("EmptyStateTitle")
             self.lbl_title.setAlignment(Qt.AlignCenter)
@@ -775,6 +776,11 @@ if _HAS_QT:
             self.lbl_hint.setWordWrap(True)
             self.lbl_hint.setVisible(bool(hint))
             self._layout.addWidget(self.lbl_hint)
+
+            # Title rows keep their natural height when cards are aligned to
+            # equal heights; word-wrapped hints still grow as needed.
+            for label in (self.lbl_eyebrow, self.lbl_title):
+                label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
             self.body = QWidget(self)
             self.body_layout = QVBoxLayout(self.body)

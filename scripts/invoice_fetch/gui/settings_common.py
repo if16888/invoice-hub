@@ -627,9 +627,16 @@ def _install_empty_state_action(window) -> None:
     empty_state.setProperty("mailboxActionInstalled", True)
     empty_state.setMaximumWidth(520)
     empty_state.setMaximumHeight(190)
-    action = make_button("新增邮箱账号", variant="primary", min_width=132)
-    action.setAccessibleName("新增邮箱账号")
-    action.clicked.connect(add_button.showMenu)
+    action = make_button("添加邮箱账号", variant="primary", min_width=132)
+    action.setAccessibleName("添加邮箱账号")
+
+    def _show_add_menu() -> None:
+        menu = add_button.menu()
+        if menu is None:
+            return
+        menu.popup(action.mapToGlobal(action.rect().bottomLeft()))
+
+    action.clicked.connect(_show_add_menu)
     empty_state.set_action(action)
     window.btn_settings_mailbox_empty_add = action
 
@@ -743,6 +750,10 @@ def _sync_mailbox_empty_state(window) -> None:
         empty_state.setVisible(not has_accounts)
     if surface is not None:
         surface.setVisible(has_accounts)
+    # Empty state owns the single primary action until an account exists.
+    add_action = getattr(window, "btn_settings_mailbox_add", None)
+    if add_action is not None:
+        add_action.setVisible(has_accounts)
 
 
 def _set_status_badge(label: QLabel, text: str) -> None:

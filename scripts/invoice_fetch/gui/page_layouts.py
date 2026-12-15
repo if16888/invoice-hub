@@ -447,6 +447,8 @@ def _install_export_naming_refresh(window, page: QWidget) -> None:
         @wraps(original)
         def wrapped(*args, __original=original, **kwargs):
             result = __original(*args, **kwargs)
+            _sync_export_naming_check(window)
+            _sync_export_directory_state(window)
             _schedule_export_checks(window)
             return result
 
@@ -488,6 +490,9 @@ def apply_export_baseline(page: QWidget) -> None:
             integrity.body_layout.insertWidget(index, naming)
         else:
             integrity.body_layout.addWidget(naming)
+        # The baseline runs while the export page may still be hidden; make the
+        # newly inserted row explicitly visible once the page is shown.
+        naming.show()
         window.export_check_naming = naming
 
     _install_export_naming_refresh(window, page)

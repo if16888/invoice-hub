@@ -6210,6 +6210,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.export_progress_bar.setAccessibleName("报销包导出进度")
         self.export_progress_bar.hide()
         self.export_integrity_card.body_layout.addWidget(self.export_progress_bar)
+        # Keep checklist rows compact at the top when this card shares the row
+        # height of the taller group/invoice cards.
+        self.export_integrity_card.body_layout.addStretch(1)
         shell.addWidget(self.export_integrity_card, 0)
 
         layout.addLayout(shell, 0)
@@ -7111,9 +7114,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 "无" if unavailable_extra == 0 else f"{unavailable_extra} 张",
                 ok=unavailable_extra == 0,
             )
-            self.export_check_dir.set_value(
-                str(export_dir) if dir_ok else "未设置", ok=dir_ok
-            )
+            if dir_ok:
+                self.export_check_dir.set_value("已设置（导出时验证）", state="muted")
+                self.export_check_dir.lbl_value.setToolTip(str(export_dir))
+            else:
+                self.export_check_dir.set_value("未设置", state="warning")
+                self.export_check_dir.lbl_value.setToolTip("")
             self._export_check_results = {
                 self.export_check_missing_attach: missing_attach == 0,
                 self.export_check_missing_amount: missing_amount == 0,
@@ -8563,6 +8569,17 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if hasattr(self, "combo_export_claims"):
             self._refresh_export_page()
 
+    def _fit_review_claim_target_width(self) -> None:
+        """Size the review target combo to show the selected claim name fully."""
+        target = getattr(self, "review_claim_target", None)
+        if target is None:
+            return
+        text = target.currentText().strip()
+        width = 140
+        if text:
+            width = target.fontMetrics().horizontalAdvance(text) + 52
+        target.setMinimumWidth(max(140, min(260, width)))
+
     def _update_claim_total(self):
         if not hasattr(self, "lbl_claim_total"):
             return
@@ -8570,6 +8587,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if hasattr(self, "review_claim_target"):
             self.review_claim_target.setCurrentIndex(claim_idx)
             self.review_claim_target.setToolTip(f"加入目标：{self.combo_claims.currentText() or '尚未选择'}\nCtrl+G 仅加入当前发票")
+            self._fit_review_claim_target_width()
         if claim_idx < 0:
             self.lbl_claim_total.setText("加入目标：尚未选择")
             if hasattr(self._detail_panel, "lbl_claim_assignment"):
