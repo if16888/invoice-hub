@@ -468,7 +468,7 @@ class HciV1DesktopTests(unittest.TestCase):
             dialog.end_date_edit.setDate(today.addDays(-1))
             dialog.accept()
             self.assertEqual(dialog.result(), 0)
-            self.assertEqual(dialog.error_label.text(), "起始日期不能晚于结束日期。")
+            self.assertEqual(dialog.error_label.text(), "起始日期不能晚于结束日期")
 
             dialog.start_date_edit.setDate(today.addDays(-7))
             dialog.end_date_edit.setDate(today)

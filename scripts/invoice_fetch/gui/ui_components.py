@@ -438,7 +438,7 @@ if _HAS_QT:
             self.setCursor(Qt.PointingHandCursor)
             self.setFocusPolicy(Qt.StrongFocus)
             self.setAccessibleName(title)
-            self.setAccessibleDescription(description)
+            self.setAccessibleDescription(description.removesuffix("。"))
             self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             layout = QVBoxLayout(self)
             layout.setContentsMargins(12, 10, 12, 10)
@@ -455,7 +455,7 @@ if _HAS_QT:
             title_row.addWidget(self.lbl_title)
             title_row.addStretch(1)
             title_row.addWidget(self.lbl_check)
-            self.lbl_description = QLabel(description, self)
+            self.lbl_description = QLabel(description.removesuffix("。"), self)
             self.lbl_description.setProperty("class", "SourceCardDescription")
             self.lbl_description.setWordWrap(True)
             layout.addLayout(title_row)
@@ -600,7 +600,7 @@ if _HAS_QT:
             self.body_layout.setSpacing(8)
             self.lbl_title = QLabel(title, self)
             self.lbl_title.setProperty("class", "SectionTitle")
-            self.lbl_hint = QLabel(hint, self)
+            self.lbl_hint = QLabel(hint.removesuffix("。"), self)
             self.lbl_hint.setProperty("class", "SectionHint")
             self.lbl_hint.setWordWrap(True)
             self.body_layout.addWidget(self.lbl_title)
@@ -622,7 +622,7 @@ if _HAS_QT:
             self.lbl_title = QLabel(title)
             self.lbl_title.setObjectName("EmptyStateTitle")
             self.lbl_title.setAlignment(Qt.AlignCenter)
-            self.lbl_description = QLabel(description)
+            self.lbl_description = QLabel(description.removesuffix("。"))
             self.lbl_description.setObjectName("EmptyStateDescription")
             self.lbl_description.setWordWrap(True)
             self.lbl_description.setAlignment(Qt.AlignCenter)
@@ -634,7 +634,7 @@ if _HAS_QT:
 
         def set_content(self, title, description="", icon=None):
             self.lbl_title.setText(title)
-            self.lbl_description.setText(description)
+            self.lbl_description.setText(description.removesuffix("。"))
             self.lbl_description.setVisible(bool(description))
             self.lbl_icon.setText(str(icon) if icon else "")
             self.lbl_icon.setVisible(bool(icon))
@@ -771,7 +771,7 @@ if _HAS_QT:
             self.lbl_title.setVisible(bool(title))
             self._layout.addWidget(self.lbl_title)
 
-            self.lbl_hint = QLabel(hint, self)
+            self.lbl_hint = QLabel(hint.removesuffix("。"), self)
             self.lbl_hint.setProperty("class", "SectionHint")
             self.lbl_hint.setWordWrap(True)
             self.lbl_hint.setVisible(bool(hint))
@@ -793,7 +793,7 @@ if _HAS_QT:
             self.lbl_title.setVisible(bool(title))
 
         def set_hint(self, hint: str) -> None:
-            self.lbl_hint.setText(hint)
+            self.lbl_hint.setText(hint.removesuffix("。"))
             self.lbl_hint.setVisible(bool(hint))
 
     class AdaptiveStackedWidget(QStackedWidget):

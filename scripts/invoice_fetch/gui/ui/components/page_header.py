@@ -21,7 +21,7 @@ class PageHeader(QFrame):
         self.title_row.setSpacing(8)
         self.title_row.addWidget(self.lbl_title, 1)
         layout.addLayout(self.title_row)
-        self.lbl_subtitle = QLabel(subtitle, self)
+        self.lbl_subtitle = QLabel(subtitle.removesuffix("。"), self)
         self.lbl_subtitle.setProperty("class", "PageSubtitle")
         self.lbl_subtitle.setWordWrap(True)
         self.lbl_subtitle.setVisible(bool(subtitle))
@@ -31,5 +31,5 @@ class PageHeader(QFrame):
         self.lbl_title.setText(title)
 
     def set_subtitle(self, subtitle: str) -> None:
-        self.lbl_subtitle.setText(subtitle)
+        self.lbl_subtitle.setText(subtitle.removesuffix("。"))
         self.lbl_subtitle.setVisible(bool(subtitle))

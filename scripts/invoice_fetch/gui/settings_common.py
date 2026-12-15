@@ -343,7 +343,7 @@ def _polish_mailbox_title(window) -> None:
     if title is not None:
         title.setObjectName("SettingsSubpageTitle")
 
-    hint = QLabel("管理用于收集和扫描发票的邮箱账号。", mailbox_tab)
+    hint = QLabel("管理用于收集和扫描发票的邮箱账号", mailbox_tab)
     hint.setObjectName("SettingsSubpageHint")
     hint.setWordWrap(True)
     layout.insertWidget(1, hint)
@@ -908,7 +908,7 @@ def _header(title: str, hint: str, parent: QWidget) -> QWidget:
     layout.setSpacing(4)
     lbl_title = QLabel(title, frame)
     lbl_title.setProperty("class", "SettingsSubpageTitle")
-    lbl_hint = QLabel(hint, frame)
+    lbl_hint = QLabel(hint.removesuffix("。"), frame)
     lbl_hint.setProperty("class", "SettingsSubpageHint")
     lbl_hint.setWordWrap(True)
     layout.addWidget(lbl_title)
@@ -946,7 +946,7 @@ class StructuredSettingsSurface(QFrame):
         root.setSpacing(12)
         title_label = QLabel(title, self)
         title_label.setProperty("class", "SettingsSurfaceTitle")
-        hint_label = QLabel(hint, self)
+        hint_label = QLabel(hint.removesuffix("。"), self)
         hint_label.setProperty("class", "SettingsSurfaceHint")
         hint_label.setWordWrap(True)
         root.addWidget(title_label)
@@ -1454,16 +1454,16 @@ def _edit_company_profile(window) -> None:
         QMessageBox.critical(window, "保存失败", f"无法保存公司开票信息：{exc}")
         return
     refresh_company_tax_profile_status(window)
-    _refresh_company_settings_page(window, "公司开票信息已保存到本机。")
+    _refresh_company_settings_page(window, "公司开票信息已保存到本机")
 
 
 def _copy_company_profile(window) -> None:
     text = format_company_tax_info(_company_profile(window))
     if not text:
-        _refresh_company_settings_page(window, "尚未填写可复制的公司开票信息。")
+        _refresh_company_settings_page(window, "尚未填写可复制的公司开票信息")
         return
     QApplication.clipboard().setText(text)
-    _refresh_company_settings_page(window, "开票信息已复制到剪贴板。")
+    _refresh_company_settings_page(window, "开票信息已复制到剪贴板")
 
 
 def _build_company_settings_page(window) -> QWidget:
@@ -1482,7 +1482,7 @@ def _build_company_settings_page(window) -> QWidget:
     title = QLabel("开票信息", header)
     title.setProperty("class", "SettingsSubpageTitle")
     hint = QLabel(
-        "维护公司开票资料，并用于审核发票购买方名称和纳税人识别号。",
+        "维护公司开票资料，并用于审核发票购买方名称和纳税人识别号",
         header,
     )
     hint.setProperty("class", "SettingsSubpageHint")
@@ -1504,7 +1504,7 @@ def _build_company_settings_page(window) -> QWidget:
     surface_title = QLabel("开票与报销主体", surface)
     surface_title.setProperty("class", "SettingsSurfaceTitle")
     surface_hint = QLabel(
-        "信息仅保存在本机；可以复制给商户开票，也可作为发票审核的期望主体。",
+        "信息仅保存在本机；可以复制给商户开票，也可作为发票审核的期望主体",
         surface,
     )
     surface_hint.setProperty("class", "SettingsSurfaceHint")

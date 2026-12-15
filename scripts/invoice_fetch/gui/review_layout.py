@@ -608,10 +608,10 @@ def _set_empty_copy(window, *, has_records: bool) -> None:
     desc = getattr(window, "lbl_right_empty_desc", None)
     if has_records:
         title_text = "未选择发票"
-        desc_text = "选择一张发票后，可查看字段、原件、证明材料和报销信息；双击字段值可直接编辑。"
+        desc_text = "选择一张发票后，可查看字段、原件、证明材料和报销信息；双击字段值可直接编辑"
     else:
         title_text = "当前没有发票记录"
-        desc_text = "导入发票后，可在这里审核字段、材料和报销信息。"
+        desc_text = "导入发票后，可在这里审核字段、材料和报销信息"
     if title is not None:
         title.setText(title_text)
     if desc is not None:
@@ -1349,7 +1349,7 @@ class ReimbursementTitleDialog(QDialog):
         title = QLabel("报销抬头")
         title.setProperty("class", "DialogTitle")
         root.addWidget(title)
-        hint = QLabel("用于核对发票购买方是否与实际报销单位一致。此设置只保存在本地。")
+        hint = QLabel("用于核对发票购买方是否与实际报销单位一致。此设置只保存在本地")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #667085; font-size: 12px;")
         root.addWidget(hint)

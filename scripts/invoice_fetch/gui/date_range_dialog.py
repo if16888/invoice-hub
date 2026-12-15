@@ -63,7 +63,7 @@ class DateRangeDialog(QDialog):
 
         help_text = QLabel(
             "重新检查已知邮件；不会清空扫描历史。\n"
-            "已通过或已加入报销组的记录默认跳过；本次最多处理 200 封。",
+            "已通过或已加入报销组的记录默认跳过；本次最多处理 200 封",
             self,
         )
         help_text.setWordWrap(True)
@@ -115,7 +115,7 @@ class DateRangeDialog(QDialog):
 
     def accept(self) -> None:
         if self.start_date_edit.date() > self.end_date_edit.date():
-            self.error_label.setText("起始日期不能晚于结束日期。")
+            self.error_label.setText("起始日期不能晚于结束日期")
             self.error_label.show()
             return
         super().accept()

@@ -463,7 +463,7 @@ def _sync_dashboard_hci(window, metrics=None) -> None:
     health = getattr(window, "lbl_overview_health", None)
     if health is not None:
         health.setText(
-            f"可导出 {counts['export_ready']} 组" if counts['export_ready'] else "当前还没有可直接导出的报销组。"
+            f"可导出 {counts['export_ready']} 组" if counts['export_ready'] else "当前还没有可直接导出的报销组"
         )
 
 

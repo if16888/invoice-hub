@@ -559,14 +559,14 @@ class SingleTaskMailboxDialog(QDialog):
         provider = self.combo_provider.currentData()
         email = complete_mailbox_address(self.txt_email.text(), provider)
         if not email or email.count("@") != 1 or any(c.isspace() for c in email) or not all(email.split("@")) or "." not in email.split("@")[-1]:
-            self.lbl_form_error.setText("请填写有效的邮箱账号或完整邮箱地址。")
+            self.lbl_form_error.setText("请填写有效的邮箱账号或完整邮箱地址")
             self.lbl_form_error.show()
             self.txt_email.setFocus()
             return
         server = self.txt_server.text().strip()
         if not server:
             self.btn_server_options.setChecked(True)
-            self.lbl_form_error.setText("请填写企业邮箱的 IMAP 服务器。")
+            self.lbl_form_error.setText("请填写企业邮箱的 IMAP 服务器")
             self.lbl_form_error.show()
             self.txt_server.setFocus()
             return
@@ -1886,7 +1886,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         completion_layout = QHBoxLayout(self.review_scope_completion)
         completion_layout.setContentsMargins(0, 0, 0, 0)
         completion_layout.setSpacing(8)
-        completion_layout.addWidget(QLabel("本次新增已处理完成。"))
+        completion_layout.addWidget(QLabel("本次新增已处理完成"))
         btn_scope_dashboard = make_button("返回工作台", variant="secondary")
         btn_scope_dashboard.clicked.connect(self._return_from_review_scope)
         btn_scope_history = make_button("处理历史待办", variant="primary")
@@ -2326,7 +2326,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.lbl_empty_title.setAlignment(Qt.AlignCenter)
         empty_layout.addWidget(self.lbl_empty_title)
 
-        self.lbl_guide = QLabel("导入后即可核对票面、补充材料，并生成报销包。")
+        self.lbl_guide = QLabel("导入后即可核对票面、补充材料，并生成报销包")
         self.lbl_guide.setProperty("role", "guidePlain")
         self.lbl_guide.setAlignment(Qt.AlignCenter)
         self.lbl_guide.setWordWrap(True)
@@ -3573,7 +3573,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             getattr(self, "_last_review_scope_error", None),
         )
         if self._mobile_upload_processing:
-            self.lbl_overview_recent_imports.setText("正在处理本批手机上传，完成后可进入审核。")
+            self.lbl_overview_recent_imports.setText("正在处理本批手机上传，完成后可进入审核")
             self.btn_overview_new_review.setText("正在处理本批上传…")
             self.btn_overview_new_review.setEnabled(False)
             self.btn_overview_new_review.setVisible(True)
@@ -3600,7 +3600,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.btn_overview_new_review.setEnabled(True)
             self.btn_overview_history_review.setText("继续历史待办")
         else:
-            self.lbl_overview_recent_imports.setText("默认仅同步新邮件，已有记录保持原样。")
+            self.lbl_overview_recent_imports.setText("默认仅同步新邮件，已有记录保持原样")
             self.btn_overview_new_review.setEnabled(True)
             self.btn_overview_new_review.setVisible(False)
             self.btn_overview_history_review.setText("开始审核")
@@ -3609,11 +3609,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         )
         if hasattr(self, "lbl_overview_next_actions"):
             if metrics["to_review"] > 0:
-                self.lbl_overview_next_actions.setText("建议顺序：优先清待审核，再回头处理异常和待补全。")
+                self.lbl_overview_next_actions.setText("建议顺序：优先清待审核，再回头处理异常和待补全")
             elif metrics["needs_fix"] > 0 or metrics["error"] > 0:
-                self.lbl_overview_next_actions.setText("审核队列已经清空，下一步优先补材料或处理异常。")
+                self.lbl_overview_next_actions.setText("审核队列已经清空，下一步优先补材料或处理异常")
             else:
-                self.lbl_overview_next_actions.setText("当前队列较干净，可以直接检查报销组并准备导出。")
+                self.lbl_overview_next_actions.setText("当前队列较干净，可以直接检查报销组并准备导出")
         if hasattr(self, "lbl_overview_export_hint"):
             self.lbl_overview_export_hint.setText(
                 "正在检查报销组原件和材料…" if metrics.get("materials_pending") else
@@ -4353,13 +4353,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 )
                 if hasattr(self, "lbl_import_recent_status"):
                     if failed_total > 0:
-                        self.lbl_import_recent_status.setText("当前有失败项，建议先查看失败明细，再决定是否补授权或重试。")
+                        self.lbl_import_recent_status.setText("当前有失败项，建议先查看失败明细，再决定是否补授权或重试")
                     else:
-                        self.lbl_import_recent_status.setText("最近一次扫描没有明显阻塞，可以继续拉取或切到审核页处理新增记录。")
+                        self.lbl_import_recent_status.setText("最近一次扫描没有明显阻塞，可以继续拉取或切到审核页处理新增记录")
             else:
-                self.lbl_mail_scan_summary.setText("最近扫描结果：暂无记录。点击“开始扫描”开始拉取。")
+                self.lbl_mail_scan_summary.setText("最近扫描结果：暂无记录。点击“开始扫描”开始拉取")
                 if hasattr(self, "lbl_import_recent_status"):
-                    self.lbl_import_recent_status.setText("当前没有失败项，也没有待补授权提醒。")
+                    self.lbl_import_recent_status.setText("当前没有失败项，也没有待补授权提醒")
 
         if hasattr(self, "btn_import_scan_selected"):
             cfg = getattr(self, "config", None) or load_config_safe()
@@ -4626,10 +4626,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 ):
                     row.set_value("—", None)
             if hasattr(self, "lbl_export_action_hint"):
-                self.lbl_export_action_hint.setText("先在审核页关联报销组，完整性检查才会生效。")
+                self.lbl_export_action_hint.setText("先在审核页关联报销组，完整性检查才会生效")
             if hasattr(self, "export_invoice_list"):
                 self.export_invoice_list.clear()
-                self.lbl_export_invoice_meta.setText("新建或选择报销组后，这里显示组内发票。")
+                self.lbl_export_invoice_meta.setText("新建或选择报销组后，这里显示组内发票")
             self.btn_run_export_page.setEnabled(False)
             return
         if hasattr(self, "export_group_list"):
@@ -4690,7 +4690,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     f"数据库：{db_file}\n日志目录：{RUNTIME_DIR / 'logs'}"
                 )
         if hasattr(self, "lbl_settings_privacy"):
-            self.lbl_settings_privacy.setText("敏感信息仍由系统凭据管理器保存；配置文件与日志只保留脱敏内容。")
+            self.lbl_settings_privacy.setText("敏感信息仍由系统凭据管理器保存；配置文件与日志只保留脱敏内容")
         if hasattr(self, "lbl_settings_data"):
             self.lbl_settings_data.setText(
                 f"数据库大小：{db_size / 1024 / 1024:.1f} MB\n"
@@ -5138,7 +5138,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if isinstance(summary, dict) and summary:
             self.lbl_settings_mailbox_scan_result.setText(self._format_scan_result_for_people(summary))
         else:
-            self.lbl_settings_mailbox_scan_result.setText("最近扫描结果：暂无记录。")
+            self.lbl_settings_mailbox_scan_result.setText("最近扫描结果：暂无记录")
 
     def _on_settings_mailbox_selection_changed(self) -> None:
         if not hasattr(self, "settings_mailbox_list") or self.settings_mailbox_list.currentRow() < 0:
@@ -5453,7 +5453,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.lbl_settings_ai_session_state.setText("无可用会话")
             self.lbl_settings_ai_key_status.setText("API Key 状态：未配置")
             self.lbl_settings_ai_validation_status.setText("尚未校验本地配置")
-            self.lbl_settings_ai_failure_status.setText("失败状态：暂无 AI 配置。")
+            self.lbl_settings_ai_failure_status.setText("失败状态：暂无 AI 配置")
             return
 
         self.settings_ai_detail_panel.setVisible(True)
@@ -5617,7 +5617,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             QMessageBox.warning(self, "AI 配置不完整", "请先通过“编辑配置”补全 AI 服务和模型。")
             return
         if not has_ai_api_key(provider, profile_id=profile_id):
-            self.lbl_settings_ai_failure_status.setText("失败状态：未检测到可用 API Key，无法进行本地连通性预检。")
+            self.lbl_settings_ai_failure_status.setText("失败状态：未检测到可用 API Key，无法进行本地连通性预检")
             return
         self.lbl_settings_ai_validation_status.setText("已验证本地配置；远端连接将在首次使用时确认")
         self.lbl_settings_ai_failure_status.setText(
@@ -5729,11 +5729,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         left_card = SectionCard("下一步", hint="优先处理新导入和待审核发票。")
         lc_layout = left_card.body_layout
-        self.lbl_overview_recent_imports = QLabel("继续审核待处理发票。")
+        self.lbl_overview_recent_imports = QLabel("继续审核待处理发票")
         self.lbl_overview_recent_imports.setStyleSheet("color: #667085; font-size: 12px;")
         self.lbl_overview_recent_imports.setWordWrap(True)
         lc_layout.addWidget(self.lbl_overview_recent_imports)
-        self.lbl_overview_next_actions = QLabel("系统会保留当前进度，并在处理完成后自动进入下一张。")
+        self.lbl_overview_next_actions = QLabel("系统会保留当前进度，并在处理完成后自动进入下一张")
         self.lbl_overview_next_actions.setStyleSheet("color: #475467; font-size: 12px; line-height: 1.5;")
         self.lbl_overview_next_actions.setWordWrap(True)
         lc_layout.addWidget(self.lbl_overview_next_actions)
@@ -5747,11 +5747,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         right_card = SectionCard("关注项", hint="只显示会阻塞审核或导出的事项。")
         rc_layout = right_card.body_layout
-        self.lbl_overview_health = QLabel("当前无法读取审核队列统计，导入后会自动刷新。")
+        self.lbl_overview_health = QLabel("当前无法读取审核队列统计，导入后会自动刷新")
         self.lbl_overview_health.setStyleSheet("color: #4B5563; font-size: 12px; line-height: 1.5;")
         self.lbl_overview_health.setWordWrap(True)
         rc_layout.addWidget(self.lbl_overview_health)
-        self.lbl_overview_export_hint = QLabel("若今天已有报销组且检查通过，可直接去“报销组与导出”打包。")
+        self.lbl_overview_export_hint = QLabel("若今天已有报销组且检查通过，可直接去“报销组与导出”打包")
         self.lbl_overview_export_hint.setStyleSheet("color: #667085; font-size: 12px;")
         self.lbl_overview_export_hint.setWordWrap(True)
         rc_layout.addWidget(self.lbl_overview_export_hint)
@@ -6134,7 +6134,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.export_group_list = EntityList()
         self.export_group_list.currentRowChanged.connect(self._sync_export_claim_selection)
         self.export_group_card.body_layout.addWidget(self.export_group_list, 1)
-        self.lbl_export_scope_hint = QLabel("默认导出已通过发票；待审核发票可在导出时按提示决定是否一并打包。")
+        self.lbl_export_scope_hint = QLabel("默认导出已通过发票；待审核发票可在导出时按提示决定是否一并打包")
         self.lbl_export_scope_hint.setWordWrap(True)
         self.lbl_export_scope_hint.setStyleSheet("color: #667085; font-size: 12px;")
         self.export_group_card.body_layout.addWidget(self.lbl_export_scope_hint)
@@ -6146,7 +6146,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.export_invoice_list.setProperty("listRole", "invoices")
         self.export_invoice_list.itemActivated.connect(self._open_export_invoice)
         self.export_invoices_card.body_layout.addWidget(self.export_invoice_list, 1)
-        self.lbl_export_invoice_meta = QLabel("当前未选择报销组。")
+        self.lbl_export_invoice_meta = QLabel("当前未选择报销组")
         self.lbl_export_invoice_meta.setWordWrap(True)
         self.lbl_export_invoice_meta.setStyleSheet("color: #667085; font-size: 12px;")
         self.export_invoices_card.body_layout.addWidget(self.lbl_export_invoice_meta)
@@ -6209,7 +6209,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.lbl_export_blockers = QLabel("")  # hidden; updates via _sync_export_claim_selection
         self.lbl_export_blockers.setVisible(False)
 
-        self.lbl_export_action_hint = QLabel("未选报销组或检查未通过时，导出会保持禁用。")
+        self.lbl_export_action_hint = QLabel("未选报销组或检查未通过时，导出会保持禁用")
         self.lbl_export_action_hint.setWordWrap(True)
         self.lbl_export_action_hint.setObjectName("ExportScopeFeedback")
         self.export_integrity_card.body_layout.addWidget(self.lbl_export_action_hint)
@@ -6352,7 +6352,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_restore_complete_backup.clicked.connect(lambda: self._start_complete_backup("restore"))
         complete_actions = CommandBar()
         complete_actions.set_actions(primary_action=self.btn_create_complete_backup, secondary_actions=[self.btn_restore_complete_backup])
-        complete_hint = QLabel("完整备份包含数据库、全部关联原件和证明材料，可用于换机恢复；不包含邮箱或AI凭据。")
+        complete_hint = QLabel("完整备份包含数据库、全部关联原件和证明材料，可用于换机恢复；不包含邮箱或AI凭据")
         complete_hint.setWordWrap(True)
         data_tab.layout().addWidget(complete_hint)
         data_tab.layout().addWidget(complete_actions)
@@ -6563,14 +6563,14 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         add_detail_section("连接与授权", [("IMAP", self.lbl_detail_server), ("端口与安全", self.lbl_detail_port_security), ("授权状态", self.lbl_detail_credential_status)])
         add_detail_section("扫描规则", [("文件夹", self.lbl_detail_scan_folder), ("时间范围", self.lbl_detail_scan_range), ("附件类型", self.lbl_detail_attachment_types)])
         # Status labels: value-only, no repeated field-name prefix
-        self.lbl_settings_mailbox_test_status = QLabel("尚未执行。")
+        self.lbl_settings_mailbox_test_status = QLabel("尚未执行")
         self.lbl_settings_mailbox_test_status.setTextFormat(Qt.PlainText)
         self.lbl_settings_mailbox_test_status.setWordWrap(True)
         self.lbl_settings_mailbox_test_status.setStyleSheet("color: #667085; font-size: 12px;")
-        self.lbl_settings_mailbox_scan_result = QLabel("暂无记录。")
+        self.lbl_settings_mailbox_scan_result = QLabel("暂无记录")
         self.lbl_settings_mailbox_scan_result.setWordWrap(True)
         self.lbl_settings_mailbox_scan_result.setStyleSheet("color: #667085; font-size: 12px;")
-        self.lbl_settings_mailbox_empty = QLabel("尚未配置任何邮箱账号。")
+        self.lbl_settings_mailbox_empty = QLabel("尚未配置任何邮箱账号")
         self.lbl_settings_mailbox_empty.setStyleSheet("color: #667085; font-size: 12px;")
         self.settings_mailbox_empty_state = EmptyStateCard(
             "还没有邮箱账号",
@@ -6652,7 +6652,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         ai_btn_row.addWidget(self.settings_ai_more)
         ai_btn_row.addStretch(1)
         ai_editor_layout.addLayout(ai_btn_row)
-        self.lbl_settings_ai_failure_status = QLabel("失败状态：暂无异常。")
+        self.lbl_settings_ai_failure_status = QLabel("失败状态：暂无异常")
         self.lbl_settings_ai_failure_status.setWordWrap(True)
         self.lbl_settings_ai_failure_status.setStyleSheet("color: #667085; font-size: 12px;")
         self.settings_ai_empty_state = EmptyStateCard(
@@ -6970,10 +6970,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 self.export_check_unavailable_extra.set_value("—", None)
                 self.export_check_dir.set_value("—", None)
             if hasattr(self, "lbl_export_action_hint"):
-                self.lbl_export_action_hint.setText("先选左侧报销组，再确认组内发票和完整性检查。")
+                self.lbl_export_action_hint.setText("先选左侧报销组，再确认组内发票和完整性检查")
             if hasattr(self, "export_invoice_list"):
                 self.export_invoice_list.clear()
-                self.lbl_export_invoice_meta.setText("当前未选择报销组。")
+                self.lbl_export_invoice_meta.setText("当前未选择报销组")
             self.btn_run_export_page.setEnabled(False)
             if hasattr(self, "btn_mark_claim_reimbursed"):
                 self.btn_mark_claim_reimbursed.setEnabled(False)
@@ -7182,7 +7182,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                         "已通过发票可导出；若包含待处理发票，将按所选范围再次检查材料。"
                     )
                 else:
-                    self.lbl_export_action_hint.setText("已通过发票可导出；仅打包当前选择范围内的发票。")
+                    self.lbl_export_action_hint.setText("已通过发票可导出；仅打包当前选择范围内的发票")
             else:
                 self.lbl_export_action_hint.setText(
                     "阻塞：" + "；".join(blockers) if blockers else "请先设置导出目录。"
@@ -7203,7 +7203,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_edit_claim_reason.setEnabled(claim_status == "draft")
         self.btn_export_choose_invoices.setEnabled(claim_status == "draft")
         if claim_status == "reimbursed":
-            self.lbl_export_action_hint.setText("该报销组已完成核销，组内记录保持锁定。")
+            self.lbl_export_action_hint.setText("该报销组已完成核销，组内记录保持锁定")
         elif claim_status == "exported":
             self.lbl_export_action_hint.setText(
                 "最新导出包含已确认重复票据，已暂停核销；请先核对原件与复核结论。" if duplicate_in_export else
@@ -7418,7 +7418,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         txt = QTextEdit()
         txt.setReadOnly(True)
         txt.setFont(QFont("Consolas", 9))
-        txt.setText(getattr(self.txt_log, "toPlainText", lambda: "日志就绪")() if hasattr(self, "txt_log") else "运行日志加载就绪。")
+        txt.setText(getattr(self.txt_log, "toPlainText", lambda: "日志就绪")() if hasattr(self, "txt_log") else "运行日志加载就绪")
         layout.addWidget(txt)
         buttons = QDialogButtonBox(QDialogButtonBox.Close, parent=dialog)
         buttons.rejected.connect(dialog.reject)
@@ -8478,10 +8478,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 self._apply_review_empty_chrome(empty_db=False, no_matches=total_in_db is not None)
                 if total_in_db is None:
                     self.lbl_empty_title.setText("暂时无法读取发票记录")
-                    self.lbl_guide.setText("数据库查询失败，请重试；此状态不表示数据为空。")
+                    self.lbl_guide.setText("数据库查询失败，请重试；此状态不表示数据为空")
                 else:
                     self.lbl_empty_title.setText("没有匹配的发票")
-                    self.lbl_guide.setText("请清空搜索词或重置筛选条件。")
+                    self.lbl_guide.setText("请清空搜索词或重置筛选条件")
                 self.lbl_guide.setStyleSheet("color: #6B7280; line-height: 1.5; border: none; padding: 0px; background-color: transparent;")
                 self.lbl_guide.setVisible(True)
                 self.empty_onboarding_widget.setVisible(False)
@@ -8986,7 +8986,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self._performance_mark_list("preview_trigger")
             self._show_preview_status(self._preview_empty_message)
             if hasattr(self, "lbl_closing_desc"):
-                self.lbl_closing_desc.setText("已选中多张发票，请使用下方或右键菜单进行批量操作。")
+                self.lbl_closing_desc.setText("已选中多张发票，请使用下方或右键菜单进行批量操作")
 
         self._update_claim_total()
         self._sync_redownload_entry_state()
@@ -11157,7 +11157,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if hasattr(self, "export_progress_bar"):
             self.export_progress_bar.show()
         if hasattr(self, "lbl_export_action_hint"):
-            self.lbl_export_action_hint.setText("正在后台生成报销包，界面仍可响应。")
+            self.lbl_export_action_hint.setText("正在后台生成报销包，界面仍可响应")
         self.statusBar().showMessage(f"正在导出报销组【{claim_name}】…")
 
         worker = ClaimExportWorker(
