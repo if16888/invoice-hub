@@ -78,6 +78,7 @@ class SettingsPagesBaselineTests(unittest.TestCase):
                     if privacy.footer_layout.itemAt(index).widget() is not None
                 ]
                 self.assertIs(window.combo_settings_theme.parent(), privacy)
+                self.assertLessEqual(window.combo_settings_theme.width(), 160)
                 self.assertNotIn(window.combo_settings_theme, footer_widgets)
                 self.assertIn(buttons["导出脱敏诊断包"], footer_widgets)
             finally:

@@ -6324,6 +6324,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         theme_label = QLabel("外观", theme_widget)
         theme_label.setProperty("class", "DetailFieldKey")
         self.combo_settings_theme = QComboBox(theme_widget)
+        # Two short options only: keep the picker compact instead of letting
+        # the settings form stretch it across the full field width.
+        self.combo_settings_theme.setFixedWidth(140)
+        self.combo_settings_theme.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.combo_settings_theme.setAccessibleName("外观主题")
         self.combo_settings_theme.addItem("浅色", False)
         self.combo_settings_theme.addItem("深色", True)
