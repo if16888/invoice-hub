@@ -424,6 +424,8 @@ class SingleTaskMailboxDialog(QDialog):
         self.email_preview.setWordWrap(True)
         self.email_preview.setProperty("class", "DialogHint")
         self.btn_server_options = make_button("服务器设置", variant="secondary")
+        self.btn_server_options.setIcon(IconProvider.icon("chevron_down"))
+        self.btn_server_options.setToolTip("展开或收起 IMAP 服务器设置")
         self.btn_server_options.setCheckable(True)
         self.txt_server = QLineEdit()
         self.spin_port = QSpinBox()
@@ -505,7 +507,9 @@ class SingleTaskMailboxDialog(QDialog):
         self.mailbox_form.setRowVisible(self.spin_port, expanded)
         # Chevron makes the disclosure affordance explicit; the full-width
         # button otherwise reads like a disabled text field.
-        self.btn_server_options.setText("收起服务器设置 ⌃" if expanded else "服务器设置 ⌄")
+        self.btn_server_options.setIcon(
+            IconProvider.icon("chevron_up" if expanded else "chevron_down")
+        )
 
     def _provider_defaults(self, provider: str) -> tuple[str, int]:
         defaults = {
@@ -1870,7 +1874,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_review_scope_duplicates.hide()
         main_layout.addWidget(self.btn_review_scope_duplicates, 0, Qt.AlignLeft)
         self.btn_soft_duplicate_review = make_button(
-            "无票号疑似重复复核",
+            "疑似重复复核",
             variant="secondary",
             tooltip="找出销售方、费用日期、金额和币种都相同但没有发票号码的疑似重复记录，逐对核对原件后确认",
         )
@@ -1883,9 +1887,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         completion_layout.setContentsMargins(0, 0, 0, 0)
         completion_layout.setSpacing(8)
         completion_layout.addWidget(QLabel("本次新增已处理完成。"))
-        btn_scope_dashboard = make_button("返回今日工作台", variant="secondary")
+        btn_scope_dashboard = make_button("返回工作台", variant="secondary")
         btn_scope_dashboard.clicked.connect(self._return_from_review_scope)
-        btn_scope_history = make_button("继续处理历史待办", variant="primary")
+        btn_scope_history = make_button("处理历史待办", variant="primary")
         btn_scope_history.clicked.connect(self._continue_historical_review)
         completion_layout.addWidget(btn_scope_dashboard)
         completion_layout.addWidget(btn_scope_history)
@@ -1977,7 +1981,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_toolbar_export.clicked.connect(self._export_claim_package)
         action_layout.addWidget(self.btn_toolbar_export)
 
-        self.btn_more = make_button("更多  ▼", variant="toolbar")
+        self.btn_more = make_button("更多", variant="toolbar")
         self.btn_toolbar_help = QToolButton(self.workbench_top_toolbar)
         self.btn_toolbar_help.setObjectName("WorkbenchTopIconButton")
         self.btn_toolbar_help.setIcon(IconProvider.icon("help"))
@@ -2001,7 +2005,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.more_menu.setToolTipsVisible(True)
 
         self.action_soft_duplicate_review = self._make_menu_action(
-            "无票号疑似重复复核",
+            "疑似重复复核",
             "warning",
             self._open_soft_duplicate_review,
             "复核无票号但疑似重复的记录",
@@ -2034,7 +2038,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             "导出脱敏诊断包", "download", self._export_diagnostics_package, "导出可用于反馈的脱敏诊断包"
         )
         self.action_github_issues = self._make_menu_action(
-            "打开 GitHub Issues", "help", self._open_github_issues, "打开公开 Issue 反馈入口"
+            "问题反馈", "help", self._open_github_issues, "打开公开 Issue 反馈入口"
         )
         self.more_menu.addAction(self.action_refresh)
         self.more_menu.addAction(self.action_soft_duplicate_review)
@@ -4064,8 +4068,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
     def _toggle_import_rules(self, checked: bool) -> None:
         """Progressive disclosure for the scan-rule reference block."""
         self.import_rules_detail.setVisible(bool(checked))
-        self.btn_import_rules_toggle.setText(
-            "收起扫描规则" if checked else "查看扫描规则"
+        self.btn_import_rules_toggle.setArrowType(
+            Qt.DownArrow if checked else Qt.RightArrow
+        )
+        self.btn_import_rules_toggle.setAccessibleName(
+            "收起扫描规则" if checked else "展开扫描规则"
         )
 
     def _run_import_primary_action(self) -> None:
@@ -5824,7 +5831,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.lbl_import_rule_failure = self.import_rules_detail.add_row("失败处理", "失败记录汇总到最近结果，可直接查看失败明细")
         # Scan rules are reference material; keep them one click away instead of
         # permanently occupying the action area.
-        self.btn_import_rules_toggle = make_button("查看扫描规则", variant="ghost")
+        self.btn_import_rules_toggle = QToolButton()
+        self.btn_import_rules_toggle.setText("扫描规则")
+        self.btn_import_rules_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_import_rules_toggle.setArrowType(Qt.RightArrow)
+        self.btn_import_rules_toggle.setProperty("class", "Disclosure")
+        self.btn_import_rules_toggle.setAccessibleName("展开扫描规则")
         self.btn_import_rules_toggle.setCheckable(True)
         self.btn_import_rules_toggle.toggled.connect(self._toggle_import_rules)
         self.import_mail_accounts_card.body_layout.addWidget(
@@ -6084,10 +6096,18 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         )
         self.export_empty_state.setVisible(False)
         self.export_group_card.body_layout.addWidget(self.export_empty_state)
-        self.btn_export_choose_invoices = make_button("去选择发票", variant="secondary")
+        self.btn_export_choose_invoices = make_button(
+            "选择发票",
+            variant="secondary",
+            tooltip="在审核页选择要加入本报销组的发票",
+        )
         self.btn_export_choose_invoices.clicked.connect(self._choose_claim_invoices)
         self.export_group_card.body_layout.addWidget(self.btn_export_choose_invoices)
-        self.btn_mark_claim_reimbursed = make_button("标记本次导出已报销", variant="secondary")
+        self.btn_mark_claim_reimbursed = make_button(
+            "标记已报销",
+            variant="secondary",
+            tooltip="收到报销款后，将本次导出标记为已报销",
+        )
         self.btn_mark_claim_reimbursed.setEnabled(False)
         self.btn_mark_claim_reimbursed.clicked.connect(self._mark_selected_claim_reimbursed)
         self.export_group_card.body_layout.addWidget(self.btn_mark_claim_reimbursed)
@@ -6151,9 +6171,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_export_passed_checks = QToolButton()
         self.btn_export_passed_checks.setObjectName("ExportPassedChecks")
         self.btn_export_passed_checks.setCheckable(True)
-        self.btn_export_passed_checks.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.btn_export_passed_checks.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_export_passed_checks.setArrowType(Qt.RightArrow)
         self.btn_export_passed_checks.setAccessibleName("展开已通过的完整性检查")
-        self.btn_export_passed_checks.setMinimumHeight(28)
         self.btn_export_passed_checks.toggled.connect(self._sync_export_check_visibility)
         self.export_integrity_card.body_layout.addWidget(self.btn_export_passed_checks)
         self.export_integrity_card.body_layout.addWidget(self.export_check_missing_attach)
@@ -6173,7 +6193,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.lbl_export_action_hint.setWordWrap(True)
         self.lbl_export_action_hint.setObjectName("ExportScopeFeedback")
         self.export_integrity_card.body_layout.addWidget(self.lbl_export_action_hint)
-        self.btn_export_business_issues = make_button("处理财税或重复问题", variant="secondary")
+        self.btn_export_business_issues = make_button(
+            "处理问题",
+            variant="secondary",
+            tooltip="在审核页查看财税或重复问题记录",
+        )
         self.btn_export_business_issues.clicked.connect(lambda: self._open_export_issue("business"))
         self.btn_export_business_issues.hide()
         self.export_integrity_card.body_layout.addWidget(self.btn_export_business_issues)
@@ -6255,7 +6279,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             secondary_actions=[
                 make_button("打开数据目录", variant="secondary"),
                 make_button("打开日志目录", variant="secondary"),
-                make_button("复制诊断摘要", variant="secondary"),
+                make_button("复制诊断信息", variant="secondary"),
             ]
         )
         runtime_actions.secondary_actions[0].clicked.connect(lambda: self._open_local_path(RUNTIME_DIR))
@@ -6345,7 +6369,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         about_tab = build_info_page("关于", "本地优先的个人报销工作台。", "lbl_settings_about")
         about_actions = CommandBar()
-        about_actions.set_actions(secondary_actions=[make_button("复制诊断摘要", variant="secondary")])
+        about_actions.set_actions(
+            secondary_actions=[make_button("复制诊断信息", variant="secondary")]
+        )
         about_actions.secondary_actions[0].clicked.connect(self._copy_diagnostic_info)
         about_tab.layout().addWidget(about_actions)
 
@@ -6846,8 +6872,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         passed_count = sum(results.values())
         expanded = button.isChecked()
         button.setVisible(passed_count > 0)
-        button.setText(f"{'收起' if expanded else '展开'}已通过的检查（{passed_count} 项）")
-        button.setAccessibleName(button.text())
+        button.setText(f"已通过的检查（{passed_count} 项）")
+        button.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        button.setAccessibleName(
+            f"{'收起' if expanded else '展开'}已通过的检查（{passed_count} 项）"
+        )
         for row in (self.export_check_missing_attach, self.export_check_missing_amount,
                     self.export_check_invalid_amount, self.export_check_missing_extra,
                     self.export_check_unavailable_extra):

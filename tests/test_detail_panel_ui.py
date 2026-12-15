@@ -4,7 +4,7 @@
 Verifies:
 1. All form fields are editable (QLineEdit/QComboBox, not read-only)
 2. Save button disabled when clean, enabled after field edit (dirty tracking)
-3. "更多来源信息" is collapsed by default
+3. "来源信息" is collapsed by default
 4. Evidence row shows "缺失" badge when no supporting documents
 5. Evidence row shows filename label (not missing badge) when documents present
 6. Button text: btn_save_draft shows "保存字段修改"

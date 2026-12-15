@@ -793,7 +793,7 @@ class InvoiceDetailPanel(QWidget):
             if hasattr(self, "note_content_row"):
                 self.note_content_row.setVisible(True)
             self.lbl_note_summary.setVisible(False)
-            self.btn_toggle_note.setText("备注 + 收起")
+            self.btn_toggle_note.setArrowType(Qt.DownArrow)
         else:
             note_text = self.txt_note.toPlainText().strip()
             self.txt_note.setVisible(False)
@@ -801,12 +801,16 @@ class InvoiceDetailPanel(QWidget):
                 self.note_content_row.setVisible(False)
             if note_text:
                 summary = note_text[:60] + ("…" if len(note_text) > 60 else "")
-                self.lbl_note_summary.setText(f"备注：{summary}")
+                self.lbl_note_summary.setText(summary)
+                self.lbl_note_summary.setToolTip(note_text)
                 self.lbl_note_summary.setVisible(True)
             else:
                 self.lbl_note_summary.setText("")
                 self.lbl_note_summary.setVisible(False)
-            self.btn_toggle_note.setText("备注 + 展开")
+            self.btn_toggle_note.setArrowType(Qt.RightArrow)
+        self.btn_toggle_note.setAccessibleName(
+            "收起备注" if expanded else "展开备注"
+        )
 
     def _toggle_note_visibility(self):
         if not hasattr(self, "txt_note") or not hasattr(self, "btn_toggle_note"):
@@ -1638,7 +1642,7 @@ class InvoiceDetailPanel(QWidget):
         - Empty text:     collapsed, no summary row, no editor row.
         - Non-empty text: collapsed, lbl_note_summary shows a one-line preview.
 
-        The user must click "备注 + 展开" to open the editor.
+        The user expands the 备注 disclosure to open the editor.
         """
         self.txt_note.setPlainText(text)
         # Always start collapsed so the note area never takes up unnecessary space.
@@ -4395,7 +4399,7 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-        # Zone 4 — 备注 / 更多来源信息
+        # Zone 4 — 备注 / 来源信息
 
 
 
@@ -4447,14 +4451,13 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-        self.btn_toggle_note = QPushButton("备注 + 展开")
-
-
-
-        self.btn_toggle_note.setProperty("class", "TextBtn")
-
-
-
+        self.btn_toggle_note = QToolButton()
+        self.btn_toggle_note.setText("备注")
+        self.btn_toggle_note.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_toggle_note.setArrowType(Qt.RightArrow)
+        self.btn_toggle_note.setProperty("class", "Disclosure")
+        self.btn_toggle_note.setToolTip("展开或收起备注")
+        self.btn_toggle_note.setAccessibleName("展开备注")
         self.btn_toggle_note.clicked.connect(self._toggle_note_visibility)
 
 
@@ -4600,7 +4603,7 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-        self.btn_more_source.setText("更多来源信息")
+        self.btn_more_source.setText("来源信息")
 
 
 
@@ -5128,7 +5131,7 @@ class EditFieldsDialog(QDialog):
         buttons.addStretch(1)
         cancel = make_button("取消", variant="secondary")
         cancel.clicked.connect(self.reject)
-        confirm = make_button("保存修改", variant="primary")
+        confirm = make_button("保存", variant="primary")
         confirm.clicked.connect(self._accept_if_valid)
         buttons.addWidget(cancel)
         buttons.addWidget(confirm)

@@ -11,7 +11,7 @@ class DuplicateReviewDialog(QDialog):
     def __init__(self, db, parent, open_invoice, allowed):
         super().__init__(parent)
         self.db, self.open_invoice, self.allowed = db, open_invoice, allowed
-        self.setWindowTitle('无票号疑似重复复核')
+        self.setWindowTitle('疑似重复复核')
         self.resize(780, 440)
         layout = QVBoxLayout(self)
         hint = ('销售方、费用日期、金额及币种相同，仅表示疑似重复。请查看两张原件后确认。'
