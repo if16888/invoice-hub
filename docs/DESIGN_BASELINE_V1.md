@@ -144,7 +144,7 @@ Only one visual primary action is allowed.
 ### Empty state
 
 When no account exists, do not show an empty list beside an empty detail panel.
-Show one compact Empty State with the primary action “新增邮箱账号”.
+Show one compact Empty State with the primary action “添加邮箱账号”.
 
 ## High-DPI contract
 

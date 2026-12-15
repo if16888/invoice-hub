@@ -4528,12 +4528,13 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-        self.note_editor_row, self.note_editor_label, _ = create_labeled_action_row(
-            "备注:",
-            self.txt_note,
-            [],
-            label_alignment=Qt.AlignRight | Qt.AlignTop,
-        )
+        # The disclosure header already labels this editor; keep the expanded
+        # row full-width instead of repeating a second "备注:" label.
+        self.note_editor_row = QHBoxLayout()
+        self.note_editor_row.setContentsMargins(0, 0, 0, 0)
+        self.note_editor_row.setSpacing(8)
+        self.note_editor_row.addWidget(self.txt_note, 1)
+        self.note_editor_label = None
 
         # Wrap the editor row in a QWidget so it can be hidden as a unit.
         # Add note_editor_row as a sub-layout to preserve its exact stretch factors.
