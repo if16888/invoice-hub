@@ -1674,7 +1674,7 @@ def _credential_is_missing(window) -> bool:
 def _polish_mailbox_actions(window) -> None:
     add = getattr(window, "btn_settings_mailbox_add", None)
     if add is not None:
-        add.setText("＋ 添加邮箱账号")
+        add.setText("添加邮箱账号")
         add.setAccessibleName("添加邮箱账号")
         add.setToolTip("添加新的邮箱扫描账号")
         add.setMinimumWidth(132)

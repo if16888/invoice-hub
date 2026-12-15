@@ -1213,11 +1213,14 @@ if _HAS_QT:
                 row_layout.addWidget(action_label)
                 layout.addWidget(row)
                 self._rows.append(row)
-            # Visible expand affordance: without it the collapsed panel gave
-            # no hint that eight secondary shortcuts exist at all.
-            self.btn_expand = QPushButton("", self)
+            # Visible expand affordance: a standard chevron disclosure rather
+            # than a sentence-like button label.
+            self.btn_expand = QToolButton(self)
             self.btn_expand.setObjectName("ShortcutExpandButton")
-            self.btn_expand.setMinimumHeight(28)
+            self.btn_expand.setText("全部快捷键")
+            self.btn_expand.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            self.btn_expand.setArrowType(Qt.RightArrow)
+            self.btn_expand.setProperty("class", "Disclosure")
             self.btn_expand.setCursor(Qt.PointingHandCursor)
             self.btn_expand.clicked.connect(
                 lambda: self.set_expanded(not self._expanded)
@@ -1251,7 +1254,8 @@ if _HAS_QT:
                 row.setVisible(index < core_count or self._expanded)
             button = getattr(self, "btn_expand", None)
             if button is not None:
-                button.setText("收起快捷键 ⌃" if self._expanded else "展开全部快捷键 ⌄")
+                button.setArrowType(Qt.DownArrow if self._expanded else Qt.RightArrow)
+                button.setAccessibleName("收起快捷键" if self._expanded else "展开全部快捷键")
 
         def visible_shortcuts(self) -> tuple[str, ...]:
             """Return the tuple of shortcut *key* strings currently visible.
