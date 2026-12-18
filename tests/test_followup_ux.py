@@ -7,6 +7,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -165,7 +166,7 @@ class SyncHistoryDatabaseTests(unittest.TestCase):
                     migrated.get_latest_mailbox_sync_history("qq@example.com")["status"],
                     "success",
                 )
-            with sqlite3.connect(db_path) as conn:
+            with closing(sqlite3.connect(db_path)) as conn:
                 from scripts.invoice_fetch.migrations import check_and_migrate
                 check_and_migrate(conn)
                 self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 16)
