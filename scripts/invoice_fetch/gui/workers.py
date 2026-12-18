@@ -452,10 +452,16 @@ class EmailScanWorker(QThread):
     finished = Signal(dict)
     error = Signal(str)
 
-    def __init__(self, db_path: Path, selected_keys: list[str] | None = None):
+    def __init__(
+        self,
+        db_path: Path,
+        selected_keys: list[str] | None = None,
+        retry_failed: bool = False,
+    ):
         super().__init__()
         self.db_path = db_path
         self.selected_keys = selected_keys
+        self.retry_failed = bool(retry_failed)
         self.summary_logs = []
         from ..scan_lifecycle import ScanControl
         self.control = ScanControl()
@@ -475,6 +481,7 @@ class EmailScanWorker(QThread):
                 db_path=self.db_path,
                 log_callback=gui_log,
                 selected_keys=self.selected_keys,
+                retry_failed=self.retry_failed,
                 scan_control=self.control,
                 progress_callback=self.stage.emit,
             )

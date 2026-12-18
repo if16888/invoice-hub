@@ -44,6 +44,16 @@ from ..config import PROJECT_ROOT, RUNTIME_DIR, load_config_safe, save_config
 from ..export_paths import resolve_export_directory
 from ..diagnostics import collect_app_info, export_diagnostics_zip
 from ..reimbursement import amount_total, currency_total, currency_amounts, financial_rows, buyer_warning, format_amount_total, get_date_warning, format_currency_amount
+from ..followup_state import (
+    format_currency_totals,
+    format_failure_item,
+    group_pending_failures,
+    pending_reimbursement_headline,
+    pending_reimbursement_month_lines,
+    reimbursement_history_entry_text,
+    sync_history_entry_text,
+    sync_reminder_state,
+)
 from ..review_status import TO_REVIEW, APPROVED, IGNORED, ERROR
 from ..redownload import (
     REDOWNLOAD_MODE_BATCH,
@@ -800,6 +810,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self._deferred_init_done = False
         self._first_load_notice = None
         self._last_scan_summary = {}
+        self._sync_reminder_dismissed: set[str] = set()
+        self._sync_reminder_keys: list[str] = []
+        self._pending_issue_groups: list[dict] = []
         self._import_activities: list[ImportActivity] = []
         self._mobile_upload_processing = False
         self._review_scope_ids: tuple[int, ...] = ()
@@ -3504,11 +3517,397 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             return []
         return [line for line in lines[-max_lines:] if line.strip()]
 
+    def _configured_email_accounts(self) -> list[dict]:
+        from ..config import get_email_accounts, load_config_safe
+        cfg = getattr(self, "config", None) or load_config_safe()
+        try:
+            return [dict(account) for account in get_email_accounts(cfg)]
+        except Exception:
+            return []
+
+    @staticmethod
+    def _sync_account_key(account: dict) -> str:
+        return str(account.get("mailbox_key") or account.get("address") or "legacy").strip() or "legacy"
+
+    def _sync_status_entries(self) -> list[dict]:
+        from ..config import is_outlook_like_account
+        from ..log_privacy import mask_email as _mask_email
+
+        accounts = self._configured_email_accounts()
+        latest_by_account: dict[str, dict] = {}
+        db = getattr(self, "db", None)
+        if db is not None and getattr(db, "is_open", False):
+            try:
+                latest_rows = db.get_latest_mailbox_sync_history() or {}
+                if isinstance(latest_rows, dict):
+                    latest_by_account = {
+                        str(key).strip().casefold(): row
+                        for key, row in latest_rows.items()
+                        if isinstance(row, dict)
+                    }
+            except Exception:
+                latest_by_account = {}
+        entries: list[dict] = []
+        for account in accounts:
+            key = self._sync_account_key(account)
+            address = str(account.get("address") or "").strip()
+            name = str(account.get("name") or "").strip()
+            if not name or name.casefold() == address.casefold():
+                name = _mask_email(address) or key
+            provider = str(account.get("provider") or "")
+            server = ""
+            imap = account.get("imap")
+            if isinstance(imap, dict):
+                server = str(imap.get("server") or "")
+            outlook = bool(is_outlook_like_account(provider, address, server))
+            latest = latest_by_account.get(key.casefold())
+            if outlook and not latest:
+                text = f"{name}：暂不支持 OAuth2（Outlook/Microsoft），未同步"
+            else:
+                text = sync_history_entry_text(name, latest)
+            reminder = sync_reminder_state(latest, account_outlook=outlook)
+            entries.append({
+                "key": key,
+                "name": name,
+                "address": address,
+                "outlook": outlook,
+                "latest": latest,
+                "text": text,
+                "reminder": reminder,
+            })
+        return entries
+
+    def _refresh_sync_status_ui(self) -> None:
+        label = getattr(self, "lbl_hci_sync_history", None)
+        entries = self._sync_status_entries()
+        if label is not None:
+            label.setText("\n".join(entry["text"] for entry in entries) or "尚未配置启用的邮箱账户")
+        banner = getattr(self, "overview_sync_reminder", None)
+        if banner is None:
+            return
+        dismissed = getattr(self, "_sync_reminder_dismissed", set())
+        active = [
+            entry for entry in entries
+            if entry["reminder"].get("show") and entry["key"] not in dismissed
+        ]
+        self._sync_reminder_keys = [entry["key"] for entry in active]
+        reminder_label = getattr(self, "lbl_hci_sync_reminder", None)
+        now_btn = getattr(self, "btn_hci_sync_reminder_now", None)
+        if not active:
+            banner.hide()
+            return
+        first = active[0]
+        if len(active) == 1:
+            text = f"{first['name']}：{first['reminder']['message']}"
+        else:
+            text = (
+                f"{first['name']} 等 {len(active)} 个账号："
+                f"{first['reminder']['message']}"
+            )
+        if reminder_label is not None:
+            reminder_label.setText(text)
+            reminder_label.setToolTip("\n".join(
+                f"{entry['name']}：{entry['reminder']['message']}" for entry in active
+            ))
+        if now_btn is not None:
+            now_btn.setText("立即同步")
+            now_btn.setEnabled(True)
+            now_btn.setToolTip("立即同步超期未同步的邮箱账号")
+        banner.show()
+
+    def _sync_reminder_now_clicked(self) -> None:
+        keys = list(getattr(self, "_sync_reminder_keys", []) or [])
+        if not keys:
+            self._switch_main_page("imports")
+            return
+        self._scan_email_clicked(
+            selected_keys=keys,
+            trigger_btn=getattr(self, "btn_hci_sync_reminder_now", None),
+        )
+
+    def _dismiss_sync_reminder(self) -> None:
+        dismissed = getattr(self, "_sync_reminder_dismissed", None)
+        if not isinstance(dismissed, set):
+            dismissed = set()
+            self._sync_reminder_dismissed = dismissed
+        dismissed.update(getattr(self, "_sync_reminder_keys", []) or [])
+        banner = getattr(self, "overview_sync_reminder", None)
+        if banner is not None:
+            banner.hide()
+
+    def _toggle_pending_months(self, checked: bool) -> None:
+        label = getattr(self, "lbl_overview_pending_months", None)
+        button = getattr(self, "btn_overview_pending_months", None)
+        if label is None or button is None:
+            return
+        summary = getattr(self, "_pending_reimbursement_summary", {}) or {}
+        has_months = bool(summary.get("months"))
+        label.setVisible(bool(checked) and has_months)
+        button.setArrowType(Qt.DownArrow if checked else Qt.RightArrow)
+        button.setAccessibleName(
+            ("收起" if checked else "展开") + "待报销月份分布"
+        )
+
+    def _refresh_pending_reimbursement_ui(self) -> None:
+        headline_label = getattr(self, "lbl_overview_pending_reimbursement", None)
+        if headline_label is None:
+            return
+        db = getattr(self, "db", None)
+        summary: dict = {"count": 0, "totals": {}, "months": []}
+        history: list[dict] = []
+        if db is not None and getattr(db, "is_open", False):
+            try:
+                summary = db.get_pending_reimbursement_summary() or summary
+            except Exception:
+                summary = {"count": 0, "totals": {}, "months": []}
+            try:
+                history = db.list_reimbursed_claim_history(limit=3) or []
+            except Exception:
+                history = []
+        self._pending_reimbursement_summary = summary
+        headline = pending_reimbursement_headline(summary)
+        headline_label.setText(headline)
+        headline_label.setToolTip(f"{headline}（按币种分别汇总）")
+        months = list(summary.get("months") or ())
+        month_button = getattr(self, "btn_overview_pending_months", None)
+        if month_button is not None:
+            month_button.setText("月份分布")
+            month_button.setToolTip(
+                f"查看 {len(months)} 个月的待报销分布" if months else "暂无待报销月份"
+            )
+            month_button.setEnabled(bool(months))
+            if not months and month_button.isChecked():
+                month_button.blockSignals(True)
+                month_button.setChecked(False)
+                month_button.blockSignals(False)
+        month_label = getattr(self, "lbl_overview_pending_months", None)
+        if month_label is not None:
+            month_label.setText("\n".join(pending_reimbursement_month_lines(summary)))
+            month_label.setVisible(bool(month_button is not None and month_button.isChecked() and months))
+        create_button = getattr(self, "btn_hci_create_period_claim", None)
+        if create_button is not None:
+            count = int(summary.get("count", 0) or 0)
+            create_button.setText("新建本期报销")
+            create_button.setEnabled(count > 0)
+            create_button.setToolTip(
+                f"新建报销组并自动带入 {count} 张待报销发票"
+                if count
+                else "当前没有待报销发票"
+            )
+        history_label = getattr(self, "lbl_overview_reimbursed_history", None)
+        if history_label is not None:
+            if history:
+                history_label.setText("\n".join(
+                    reimbursement_history_entry_text(item) for item in history[:3]
+                ))
+            else:
+                history_label.setText("暂无已报销记录")
+
+    def _create_period_reimbursement_claim(self, claim_name: str | None = None):
+        if isinstance(claim_name, bool):
+            claim_name = None
+        db = getattr(self, "db", None)
+        if db is None or not getattr(db, "is_open", False):
+            return None
+        try:
+            pending = db.list_pending_reimbursement_invoices()
+        except Exception as exc:
+            _log.warning("Unable to list pending reimbursement invoices: %s", type(exc).__name__)
+            QMessageBox.warning(self, "无法新建本期报销", "暂时无法读取待报销发票，请稍后重试。")
+            return None
+        if not pending:
+            self.statusBar().showMessage("当前没有待报销发票。", 4000)
+            self._refresh_overview_page()
+            return None
+        if claim_name is None:
+            default_name = f"{datetime.now().strftime('%Y-%m')} 本期报销"
+            entered, accepted = QInputDialog.getText(
+                self,
+                "新建本期报销",
+                f"将自动带入 {len(pending)} 张待报销发票，报销组名称：",
+                text=default_name,
+            )
+            if not accepted:
+                return None
+            claim_name = str(entered or "").strip()
+        name = str(claim_name or "").strip() or f"{datetime.now().strftime('%Y-%m')} 本期报销"
+        if not self._try_begin_data_operation("新建本期报销"):
+            return None
+        try:
+            claim_id = db.create_claim_group(name)
+            added = 0
+            for invoice in pending:
+                if db.add_invoice_to_claim(claim_id, int(invoice["id"])):
+                    added += 1
+            if added == 0:
+                try:
+                    db.delete_claim_group_if_empty(claim_id)
+                except Exception:
+                    pass
+                QMessageBox.warning(
+                    self,
+                    "未加入发票",
+                    "待报销发票状态已变化，未能加入新报销组，请刷新后重试。",
+                )
+                self._refresh_overview_page()
+                return None
+            self.statusBar().showMessage(
+                f"已新建“{name}”并带入 {added} 张待报销发票。",
+                6000,
+            )
+            self._load_claims(selected_claim_id=claim_id)
+            self._load_invoices()
+            self._refresh_overview_page()
+            self._refresh_export_page()
+            self._switch_main_page("export")
+            group_list = getattr(self, "export_group_list", None)
+            if group_list is not None:
+                for row in range(group_list.count()):
+                    item = group_list.item(row)
+                    if item is not None and item.data(Qt.UserRole) == claim_id:
+                        group_list.setCurrentRow(row)
+                        break
+            return claim_id
+        except Exception as exc:
+            _log.error("Failed to create period reimbursement claim: %s", type(exc).__name__)
+            QMessageBox.critical(
+                self,
+                "新建本期报销失败",
+                "报销组未能创建或带入发票，请检查本地数据后重试。",
+            )
+            return None
+        finally:
+            self._end_data_operation("新建本期报销")
+
+    def _pending_failure_groups(self) -> list[dict]:
+        db = getattr(self, "db", None)
+        if db is None or not getattr(db, "is_open", False):
+            return []
+        try:
+            items = db.list_pending_failures() or []
+        except Exception:
+            return []
+        return group_pending_failures(items)
+
+    def _pending_failure_account_names(self) -> dict[str, str]:
+        names: dict[str, str] = {}
+        for account in self._configured_email_accounts():
+            key = self._sync_account_key(account)
+            address = str(account.get("address") or "").strip()
+            name = str(account.get("name") or "").strip()
+            if not name or name.casefold() == address.casefold():
+                name = mask_email(address) or key
+            names[key] = name
+        return names
+
+    def _refresh_pending_issues_ui(self) -> None:
+        groups = self._pending_failure_groups()
+        self._pending_issue_groups = groups
+        panel = getattr(self, "import_pending_issues_panel", None)
+        if panel is None:
+            return
+        total = sum(int(group.get("count", 0) or 0) for group in groups)
+        panel.setVisible(bool(groups))
+        if not groups:
+            return
+        title = getattr(self, "lbl_import_pending_title", None)
+        if title is not None:
+            title.setText(f"待处理 {total} 项")
+        summary = getattr(self, "lbl_import_pending_summary", None)
+        if summary is not None:
+            summary.setText(" · ".join(
+                f"{group['label']} {int(group.get('count', 0) or 0)}"
+                for group in groups
+            ))
+        names = self._pending_failure_account_names()
+        layout = getattr(self, "import_pending_groups_layout", None)
+        if layout is not None:
+            while layout.count():
+                item = layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.hide()
+                    widget.setParent(None)
+                    widget.deleteLater()
+            for group in groups:
+                row = QWidget(panel)
+                row_layout = QVBoxLayout(row)
+                row_layout.setContentsMargins(0, 0, 0, 0)
+                row_layout.setSpacing(2)
+                heading = QLabel(
+                    f"{group['label']}（{int(group.get('count', 0) or 0)}）"
+                    + ("" if group.get("retryable") else " · 需要补授权码"),
+                    row,
+                )
+                heading.setProperty("class", "DetailFieldKey")
+                heading.setWordWrap(True)
+                row_layout.addWidget(heading)
+                for entry in list(group.get("items") or ())[:3]:
+                    detail = QLabel(format_failure_item(entry, account_names=names), row)
+                    detail.setWordWrap(True)
+                    detail.setProperty("class", "SectionHint")
+                    row_layout.addWidget(detail)
+                extra = len(group.get("items") or ()) - 3
+                if extra > 0:
+                    more = QLabel(f"另有 {extra} 项同原因待处理", row)
+                    more.setProperty("class", "SectionHint")
+                    row_layout.addWidget(more)
+                layout.addWidget(row)
+        retry_btn = getattr(self, "btn_import_retry_pending", None)
+        if retry_btn is not None:
+            retry_keys = sorted({
+                str(key)
+                for group in groups if group.get("retryable")
+                for key in (group.get("mailbox_keys") or ())
+                if str(key).strip()
+            })
+            retry_count = sum(int(group.get("retryable_count", 0) or 0) for group in groups)
+            retry_btn.setText("一键重试失败项")
+            retry_btn.setToolTip(
+                f"重试 {retry_count} 项可自动处理的失败"
+                if retry_count
+                else "当前没有可自动重试的失败项"
+            )
+            retry_btn.setVisible(bool(retry_keys))
+            retry_btn.setEnabled(bool(retry_keys))
+        reauth_btn = getattr(self, "btn_import_reauth_pending", None)
+        if reauth_btn is not None:
+            needs_reauth = any(not group.get("retryable") for group in groups)
+            reauth_btn.setVisible(needs_reauth)
+            reauth_btn.setEnabled(needs_reauth)
+
+    def _retry_pending_failures(self, mailbox_keys: list[str] | None = None) -> None:
+        if mailbox_keys is None:
+            groups = self._pending_failure_groups()
+            keys = sorted({
+                str(key)
+                for group in groups if group.get("retryable")
+                for key in (group.get("mailbox_keys") or ())
+                if str(key).strip()
+            })
+        else:
+            keys = sorted({str(key) for key in mailbox_keys if str(key).strip()})
+        if not keys:
+            QMessageBox.information(self, "暂无重试项", "当前没有可自动重试的失败项；授权问题请先补授权码。")
+            return
+        self.write_log(f" [待处理] 准备重试 {len(keys)} 个账号的失败项。")
+        self._scan_email_clicked(
+            selected_keys=keys,
+            trigger_btn=getattr(self, "btn_import_scan_selected", None),
+            retry_failed=True,
+        )
+
+    def _open_reauth_from_pending(self) -> None:
+        self.statusBar().showMessage("请在邮箱账户中补充授权码后重新同步。", 5000)
+        self._switch_main_page("settings", sub_tab=1)
+
     def _refresh_overview_page(self) -> None:
         if self._defer_page_refresh("overview"):
             self.overview_dirty = True
             return
         self.overview_dirty = False
+        self._refresh_pending_reimbursement_ui()
+        self._refresh_sync_status_ui()
         performance_trace = self._performance_probe.begin("list_refresh", surface="overview")
         self._overview_defer_materials = True
         try:
@@ -4287,6 +4686,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             cfg = getattr(self, "config", None) or load_config_safe()
             accounts = get_email_accounts(cfg)
             self.mail_account_checkboxes = []
+            sync_entries = {
+                entry["key"].casefold(): entry
+                for entry in self._sync_status_entries()
+            }
+            from ..config import is_outlook_like_account
 
             if not accounts:
                 empty_row = QWidget()
@@ -4303,8 +4707,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             else:
                 for acc in accounts:
                     row_widget = QWidget()
-                    row_layout = QHBoxLayout(row_widget)
-                    row_layout.setContentsMargins(6, 4, 6, 4)
+                    row_outer = QVBoxLayout(row_widget)
+                    row_outer.setContentsMargins(6, 4, 6, 4)
+                    row_outer.setSpacing(2)
+                    row_layout = QHBoxLayout()
+                    row_layout.setContentsMargins(0, 0, 0, 0)
                     row_layout.setSpacing(8)
 
                     display_name = str(acc.get("name") or acc.get("address") or "未命名").strip()
@@ -4325,6 +4732,26 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     row_layout.addWidget(make_badge(provider.upper(), variant="info"))
                     row_layout.addWidget(make_badge(f"最近 {months} 个月", variant="muted"))
                     row_layout.addStretch()
+                    row_outer.addLayout(row_layout)
+
+                    account_key = self._sync_account_key({
+                        "mailbox_key": acc.get("mailbox_key") or acc.get("address"),
+                        "address": acc.get("address"),
+                    })
+                    entry = sync_entries.get(account_key.casefold())
+                    sync_text = entry["text"] if entry is not None else "尚未同步"
+                    if entry is None:
+                        outlook = is_outlook_like_account(
+                            provider,
+                            str(acc.get("address") or ""),
+                            str((acc.get("imap") or {}).get("server") or "") if isinstance(acc.get("imap"), dict) else "",
+                        )
+                        if outlook:
+                            sync_text = f"{display_name}：暂不支持 OAuth2（Outlook/Microsoft），未同步"
+                    sync_label = QLabel(sync_text)
+                    sync_label.setProperty("class", "SectionHint")
+                    sync_label.setWordWrap(True)
+                    row_outer.addWidget(sync_label)
 
                     self.mail_checklist_layout.addWidget(row_widget)
                     self.mail_account_checkboxes.append(chk)
@@ -4390,6 +4817,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         if performance_trace is not None:
             performance_trace.mark("widget_rebuild")
+
+        self._refresh_pending_issues_ui()
+
+        if performance_trace is not None:
             performance_trace.finish("layout_schedule", surface="imports")
 
     def _show_duplicate_outcomes(self, _checked: bool = False) -> None:
@@ -5758,8 +6189,59 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         body_layout.addWidget(left_card, 3)
         body_layout.addWidget(right_card, 2)
+
+        self.overview_reimbursement_card = SectionCard(
+            "待报销",
+            hint="已通过、未归入有效报销组且尚未核销的发票；导出或核销后会移出并保留历史。",
+        )
+        pending_top = QHBoxLayout()
+        pending_top.setContentsMargins(0, 0, 0, 0)
+        pending_top.setSpacing(8)
+        self.lbl_overview_pending_reimbursement = QLabel("待报销 0 张 · ¥0.00")
+        self.lbl_overview_pending_reimbursement.setProperty("class", "SectionTitle")
+        self.lbl_overview_pending_reimbursement.setAccessibleName("待报销发票汇总")
+        self.lbl_overview_pending_reimbursement.setWordWrap(True)
+        pending_top.addWidget(self.lbl_overview_pending_reimbursement)
+        pending_top.addStretch(1)
+        self.btn_overview_pending_months = QToolButton()
+        self.btn_overview_pending_months.setText("月份分布")
+        self.btn_overview_pending_months.setCheckable(True)
+        self.btn_overview_pending_months.setArrowType(Qt.RightArrow)
+        self.btn_overview_pending_months.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_overview_pending_months.setProperty("class", "Disclosure")
+        self.btn_overview_pending_months.setAccessibleName("展开待报销月份分布")
+        self.btn_overview_pending_months.toggled.connect(self._toggle_pending_months)
+        pending_top.addWidget(self.btn_overview_pending_months)
+        self.btn_hci_create_period_claim = make_button("新建本期报销", variant="primary")
+        self.btn_hci_create_period_claim.setToolTip("新建报销组并自动带入全部待报销发票")
+        self.btn_hci_create_period_claim.clicked.connect(
+            lambda _checked=False: self._create_period_reimbursement_claim()
+        )
+        pending_top.addWidget(self.btn_hci_create_period_claim)
+        self.overview_reimbursement_card.body_layout.addLayout(pending_top)
+
+        self.lbl_overview_pending_months = QLabel("")
+        self.lbl_overview_pending_months.setWordWrap(True)
+        self.lbl_overview_pending_months.setStyleSheet("color: #667085; font-size: 12px;")
+        self.lbl_overview_pending_months.setVisible(False)
+        self.overview_reimbursement_card.body_layout.addWidget(self.lbl_overview_pending_months)
+
+        self.lbl_overview_reimbursed_title = QLabel("已报销历史")
+        self.lbl_overview_reimbursed_title.setProperty("class", "SectionHint")
+        self.overview_reimbursement_card.body_layout.addWidget(self.lbl_overview_reimbursed_title)
+        self.lbl_overview_reimbursed_history = QLabel("暂无已报销记录")
+        self.lbl_overview_reimbursed_history.setWordWrap(True)
+        self.lbl_overview_reimbursed_history.setStyleSheet("color: #667085; font-size: 12px;")
+        self.overview_reimbursement_card.body_layout.addWidget(self.lbl_overview_reimbursed_history)
+
+        self.overview_body_content = QWidget()
+        overview_body_layout = QVBoxLayout(self.overview_body_content)
+        overview_body_layout.setContentsMargins(0, 0, 0, 0)
+        overview_body_layout.setSpacing(SECTION_GAP)
+        overview_body_layout.addWidget(body_frame)
+        overview_body_layout.addWidget(self.overview_reimbursement_card)
         self.overview_state_stack = PageStateStack()
-        self.overview_state_stack.set_content(body_frame)
+        self.overview_state_stack.set_content(self.overview_body_content)
         layout.addWidget(self.overview_state_stack, 0)
         self.overview_activity_card = SectionCard("今日动态", hint="保留最近导入、审核和导出活动，方便确认刚刚发生了什么。")
         self.overview_timeline = ActivityTimeline()
@@ -5907,6 +6389,43 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         )
         self.import_mail_accounts_card.body_layout.addWidget(self.import_mail_command_bar)
         self.import_mail_accounts_card.body_layout.addWidget(self.lbl_import_scan_status)
+
+        self.import_pending_issues_panel = QFrame()
+        self.import_pending_issues_panel.setObjectName("ImportPendingIssuesPanel")
+        self.import_pending_issues_panel.setProperty("surfaceRole", "content")
+        pending_panel_layout = QVBoxLayout(self.import_pending_issues_panel)
+        pending_panel_layout.setContentsMargins(8, 6, 8, 6)
+        pending_panel_layout.setSpacing(4)
+        self.lbl_import_pending_title = QLabel("待处理 0 项")
+        self.lbl_import_pending_title.setProperty("class", "SectionTitle")
+        self.lbl_import_pending_title.setWordWrap(True)
+        pending_panel_layout.addWidget(self.lbl_import_pending_title)
+        self.lbl_import_pending_summary = QLabel("")
+        self.lbl_import_pending_summary.setProperty("class", "SectionHint")
+        self.lbl_import_pending_summary.setWordWrap(True)
+        pending_panel_layout.addWidget(self.lbl_import_pending_summary)
+        self.import_pending_groups_host = QWidget(self.import_pending_issues_panel)
+        self.import_pending_groups_layout = QVBoxLayout(self.import_pending_groups_host)
+        self.import_pending_groups_layout.setContentsMargins(0, 0, 0, 0)
+        self.import_pending_groups_layout.setSpacing(6)
+        pending_panel_layout.addWidget(self.import_pending_groups_host)
+        pending_action_row = QHBoxLayout()
+        pending_action_row.setContentsMargins(0, 0, 0, 0)
+        pending_action_row.setSpacing(8)
+        self.btn_import_retry_pending = make_button("一键重试失败项", variant="secondary")
+        self.btn_import_retry_pending.clicked.connect(
+            lambda _checked=False: self._retry_pending_failures()
+        )
+        self.btn_import_reauth_pending = make_button("补授权码", variant="secondary")
+        self.btn_import_reauth_pending.clicked.connect(
+            lambda _checked=False: self._open_reauth_from_pending()
+        )
+        pending_action_row.addWidget(self.btn_import_retry_pending)
+        pending_action_row.addWidget(self.btn_import_reauth_pending)
+        pending_action_row.addStretch(1)
+        pending_panel_layout.addLayout(pending_action_row)
+        self.import_pending_issues_panel.setVisible(False)
+        self.import_mail_accounts_card.body_layout.addWidget(self.import_pending_issues_panel)
 
         self.import_local_task_card = SectionCard("本地导入")
         self.import_local_task_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
@@ -7249,6 +7768,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.statusBar().showMessage("报销组已标记为已报销。", 5000)
         self._load_claims()
         self._load_invoices()
+        self._refresh_overview_page()
         self._refresh_export_page()
 
     def _switch_main_page(self, page_key: str, sub_tab: int = 0, *, preserve_review_scope: bool = False) -> None:
@@ -10827,6 +11347,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if removed:
             self._load_claims()
             self._load_invoices(preserve_invoice_id=invoice_id)
+            self._refresh_overview_page()
             message = "已撤销本次归组。"
         else:
             message = "关联已变化或报销组已锁定，未撤销。"
@@ -10929,6 +11450,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     self.review_paging.page_size = original_page_size
             else:
                 self._load_invoices()
+            self._refresh_overview_page()
             res = {
                 "linked": linked_count,
                 "assigned": assigned_count,
@@ -10982,6 +11504,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self._load_claims()
             self._select_row_hint = self._capture_selection_row_hint()
             self._load_invoices()
+            self._refresh_overview_page()
 
         except Exception as e:
             _log.error("Failed to unlink invoices from claim: %s", e)
@@ -11238,6 +11761,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         self._load_claims()
         self._load_invoices()
+        self._refresh_overview_page()
 
     def _claim_export_error(self, err_msg: str) -> None:
         if not self._worker_callback_allowed():
@@ -11297,7 +11821,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         trigger_btn = getattr(self, "btn_import_scan_default", getattr(self, "btn_scan_email", None))
         self._scan_email_clicked(selected_keys=[default_key], trigger_btn=trigger_btn)
 
-    def _scan_email_clicked(self, selected_keys: list[str] | None = None, trigger_btn=None):
+    def _scan_email_clicked(
+        self,
+        selected_keys: list[str] | None = None,
+        trigger_btn=None,
+        *,
+        retry_failed: bool = False,
+    ):
         """Trigger background email incremental scanning and download."""
         from ..config import get_email_accounts, load_config_safe
         cfg = load_config_safe()
@@ -11340,6 +11870,22 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         from ..credentials import has_auth_code
         missing = [account for account in accounts if not has_auth_code(account.get("address", ""))]
         if missing:
+            db = getattr(self, "db", None)
+            if db is not None and getattr(db, "is_open", False):
+                for account in missing:
+                    try:
+                        db.record_mailbox_sync(
+                            self._sync_account_key(account),
+                            status="failed",
+                            failure_code="auth_failed",
+                            failure_summary="未配置邮箱授权码安全凭证，请前往设置补充授权码",
+                        )
+                    except Exception:
+                        pass
+                try:
+                    self._refresh_pending_issues_ui()
+                except Exception:
+                    pass
             missing_lines = "\n".join(f"  - {mask_email(account.get('address', ''))}" for account in missing[:8])
             if len(missing) > 8:
                 missing_lines += f"\n  ... +{len(missing) - 8}"
@@ -11370,7 +11916,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self._set_action_busy(active_btn, "扫描中...")
 
         # Spawn asynchronous thread worker
-        self.scan_worker = EmailScanWorker(self.db_path, selected_keys=selected_keys)
+        self.scan_worker = EmailScanWorker(
+            self.db_path,
+            selected_keys=selected_keys,
+            retry_failed=retry_failed,
+        )
         self.scan_worker._trigger_btn = active_btn
         self.scan_worker.log.connect(self._scan_log_received)
         self.scan_worker.stage.connect(self._scan_stage_updated)
@@ -11555,6 +12105,18 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self._load_invoices,
             surface="review",
         )
+        try:
+            selected_keys = getattr(getattr(self, "scan_worker", None), "selected_keys", None)
+            if selected_keys:
+                self._sync_reminder_dismissed.difference_update(
+                    str(key) for key in selected_keys if key
+                )
+            else:
+                self._sync_reminder_dismissed.clear()
+        except Exception:
+            pass
+        self._refresh_overview_page()
+        self._refresh_imports_page()
         if performance_trace is not None:
             performance_trace.mark("T3_db_list_refresh_complete")
             surface = self._performance_current_surface()
@@ -12094,16 +12656,18 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
 
     def _v5_show_failed_details_dialog(self):
-        from PySide6.QtWidgets import QMessageBox
-        QMessageBox.information(
+        from .pending_issues import PendingIssuesDialog
+        dialog = PendingIssuesDialog(
             self,
-            "失败明细记录",
-            "【历史抓取与解析错误明细】\n"
-            "1. 无匹配发票附件: 2 封垃圾邮件 (系统已跳过)\n"
-            "2. 密码保护加密 PDF: 0 封\n"
-            "3. 无法解析的破损格式: 0 封\n"
-            "所有正常增量发票均已解析成功并存入数据库！"
+            self._pending_failure_groups(),
+            account_names=self._pending_failure_account_names(),
+            retry_callback=self._retry_pending_failures,
+            reauth_callback=self._open_reauth_from_pending,
         )
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def _scan_email_finished_legacy(self, res: dict):
         self._clear_action_busy(self.btn_scan_email, "同步")

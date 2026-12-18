@@ -2320,6 +2320,160 @@ class InvoiceDB(EvidenceStoreMixin):
                     pending_ids,
                 )
 
+    # ── Sync history & pending follow-up ─────────────────────────────
+
+    def record_mailbox_sync(
+        self,
+        mailbox_key: str,
+        *,
+        status: str = "success",
+        synced_at: str | None = None,
+        scanned: int = 0,
+        new_count: int = 0,
+        downloaded: int = 0,
+        duplicates: int = 0,
+        failed: int = 0,
+        pending_manual: int = 0,
+        failure_code: str = "",
+        failure_summary: str = "",
+        duration_ms: int = 0,
+        keep: int = 50,
+    ) -> int:
+        """Persist one per-account sync outcome and prune older rows."""
+        normalized_status = str(status or "success").strip().lower()
+        if normalized_status not in {"success", "partial", "failed", "unsupported"}:
+            raise ValueError(f"Invalid mailbox sync status: {status!r}")
+        key = self._normalize_mailbox_key(mailbox_key)
+        stamp = str(synced_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")).strip()
+        if not stamp:
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        limit = max(1, int(keep or 50))
+        with self._atomic_savepoint():
+            cursor = self._conn.execute(
+                """
+                INSERT INTO mailbox_sync_history (
+                    mailbox_key, synced_at, status, scanned, new_count,
+                    downloaded, duplicates, failed, pending_manual,
+                    failure_code, failure_summary, duration_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    key,
+                    stamp,
+                    normalized_status,
+                    max(0, int(scanned or 0)),
+                    max(0, int(new_count or 0)),
+                    max(0, int(downloaded or 0)),
+                    max(0, int(duplicates or 0)),
+                    max(0, int(failed or 0)),
+                    max(0, int(pending_manual or 0)),
+                    str(failure_code or "")[:80],
+                    str(failure_summary or "")[:500],
+                    max(0, int(duration_ms or 0)),
+                ),
+            )
+            row_id = int(cursor.lastrowid)
+            self._conn.execute(
+                "DELETE FROM mailbox_sync_history "
+                "WHERE mailbox_key = ? AND id NOT IN ("
+                "SELECT id FROM mailbox_sync_history WHERE mailbox_key = ? "
+                "ORDER BY id DESC LIMIT ?"
+                ")",
+                (key, key, limit),
+            )
+        return row_id
+
+    def get_mailbox_sync_history(self, mailbox_key: str, limit: int = 20) -> list[dict]:
+        key = self._normalize_mailbox_key(mailbox_key)
+        rows = self._conn.execute(
+            "SELECT * FROM mailbox_sync_history WHERE mailbox_key = ? "
+            "ORDER BY id DESC LIMIT ?",
+            (key, max(1, int(limit or 20))),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_latest_mailbox_sync_history(
+        self, mailbox_key: str | None = None
+    ) -> dict | None | dict[str, dict]:
+        """Return the latest sync row per account, with its last success time."""
+        last_success_sql = (
+            "(SELECT s.synced_at FROM mailbox_sync_history s "
+            "WHERE s.mailbox_key = h.mailbox_key "
+            "AND s.status IN ('success', 'partial') ORDER BY s.id DESC LIMIT 1) "
+            "AS last_success_at"
+        )
+        if mailbox_key is not None:
+            key = self._normalize_mailbox_key(mailbox_key)
+            row = self._conn.execute(
+                f"SELECT h.*, {last_success_sql} FROM mailbox_sync_history h "
+                "WHERE h.mailbox_key = ? ORDER BY h.id DESC LIMIT 1",
+                (key,),
+            ).fetchone()
+            return dict(row) if row else None
+        rows = self._conn.execute(
+            f"SELECT h.*, {last_success_sql} FROM mailbox_sync_history h "
+            "JOIN (SELECT mailbox_key, MAX(id) AS max_id FROM mailbox_sync_history "
+            "GROUP BY mailbox_key) latest ON latest.max_id = h.id "
+            "ORDER BY h.mailbox_key"
+        ).fetchall()
+        return {str(row["mailbox_key"]): dict(row) for row in rows}
+
+    def list_email_download_failures(self, mailbox_key: str | None = None) -> list[dict]:
+        if mailbox_key is None:
+            rows = self._conn.execute(
+                "SELECT * FROM email_download_failures "
+                "ORDER BY last_error_at DESC, mailbox_key, uid"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM email_download_failures WHERE mailbox_key = ? "
+                "ORDER BY last_error_at DESC, uid",
+                (self._normalize_mailbox_key(mailbox_key),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_pending_failures(self) -> list[dict]:
+        """Return account-level sync failures and per-email download failures."""
+        from .followup_state import failure_group_for_reason
+
+        entries: list[dict] = []
+        latest = self.get_latest_mailbox_sync_history()
+        for key, row in sorted((latest or {}).items()):
+            if not isinstance(row, dict) or row.get("status") != "failed":
+                continue
+            reason = str(row.get("failure_code") or "scan_failed")
+            group = failure_group_for_reason(reason, source="account")
+            entries.append({
+                "source": "account",
+                "mailbox_key": key,
+                "uid": None,
+                "reason_code": reason,
+                "group": group,
+                "summary": str(row.get("failure_summary") or "邮箱同步失败"),
+                "last_error_at": str(row.get("synced_at") or ""),
+                "fail_count": 1,
+                "next_retry_at": None,
+                "retryable": group != "auth",
+            })
+        for row in self.list_email_download_failures():
+            reason = str(row.get("reason_code") or "download_failed")
+            group = failure_group_for_reason(reason, source="email")
+            entries.append({
+                "source": "email",
+                "mailbox_key": str(row.get("mailbox_key") or "legacy"),
+                "uid": int(row.get("uid") or 0),
+                "reason_code": reason,
+                "group": group,
+                "summary": str(row.get("last_error_summary") or "邮件下载或解析失败"),
+                "last_error_at": str(row.get("last_error_at") or ""),
+                "fail_count": int(row.get("fail_count") or 0),
+                "next_retry_at": row.get("next_retry_at"),
+                "retryable": group != "auth",
+            })
+        return entries
+
+    # ── Sync history & pending follow-up ends ─────────────────────────
+
     # ── Claim Groups (CODE-004) ──────────────────────────────────────
 
     def create_claim_group(
@@ -2823,6 +2977,69 @@ class InvoiceDB(EvidenceStoreMixin):
     def list_export_runs(self, claim_id: int = None) -> list:
         """Get all logged export runs (helper/alias)."""
         return self.get_export_runs(claim_id)
+
+    # ── Pending reimbursement & reimbursed history ───────────────────
+
+    def list_pending_reimbursement_invoices(self) -> list[dict]:
+        """Approved invoices not in a valid claim group and not reimbursed."""
+        rows = self._conn.execute(
+            """
+            SELECT i.* FROM invoices i
+            WHERE i.review_status = ?
+              AND i.is_deleted = 0
+              AND i.reimbursed_at IS NULL
+              AND COALESCE(i.record_role, 'invoice') != 'evidence'
+              AND COALESCE(i.invoice_type, '') != '待关联证明材料'
+              AND COALESCE(i.parse_note, '') NOT LIKE '%待关联证明材料%'
+              AND NOT EXISTS (
+                  SELECT 1 FROM claim_group_items cgi
+                  JOIN claim_groups cg ON cg.id = cgi.claim_id
+                  WHERE cgi.invoice_id = i.id
+                    AND cg.status IN ('draft', 'exported', 'reimbursed')
+              )
+            ORDER BY COALESCE(NULLIF(i.expense_date, ''), i.invoice_date, '') DESC,
+                     i.id DESC
+            """,
+            (review_status.APPROVED,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_pending_reimbursement_summary(self) -> dict:
+        from .followup_state import summarize_pending_invoices
+        return summarize_pending_invoices(self.list_pending_reimbursement_invoices())
+
+    def list_reimbursed_claim_history(self, limit: int = 20) -> list[dict]:
+        """Return recently reimbursed claim groups with exact stamped items."""
+        from .reimbursement import currency_amounts
+
+        claims = self._conn.execute(
+            """
+            SELECT * FROM claim_groups
+            WHERE status = 'reimbursed'
+            ORDER BY COALESCE(NULLIF(reimbursed_at, ''), NULLIF(exported_at, ''),
+                              NULLIF(created_at, ''), '') DESC, id DESC
+            LIMIT ?
+            """,
+            (max(1, int(limit or 20)),),
+        ).fetchall()
+        history: list[dict] = []
+        for claim_row in claims:
+            claim = dict(claim_row)
+            items = [
+                dict(row)
+                for row in self._conn.execute(
+                    "SELECT * FROM invoices "
+                    "WHERE reimbursed_group_id = ? AND reimbursed_at IS NOT NULL "
+                    "AND is_deleted = 0 "
+                    "AND COALESCE(record_role, 'invoice') != 'evidence' "
+                    "ORDER BY id",
+                    (int(claim["id"]),),
+                ).fetchall()
+            ]
+            claim["item_count"] = len(items)
+            claim["totals"] = currency_amounts(items)
+            history.append(claim)
+        return history
 
     def find_emails_for_reprocess(
         self,
