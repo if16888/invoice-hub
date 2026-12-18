@@ -619,6 +619,56 @@ def apply_dashboard_hci_v1(page: QWidget | None) -> None:
             for action in actions:
                 row.addWidget(action)
             left_card.body_layout.addLayout(row)
+        sync_label = QLabel("", left_card)
+        sync_label.setWordWrap(True)
+        sync_label.setProperty("class", "SectionHint")
+        sync_label.setAccessibleName("最近邮箱同步结果")
+        left_card.body_layout.addWidget(sync_label)
+        window.lbl_hci_sync_history = sync_label
+
+        reminder = QFrame(task_host)
+        reminder.setObjectName("SyncReminderBanner")
+        reminder.setStyleSheet(
+            f"""
+            QFrame#SyncReminderBanner {{
+                background: {DESIGN_V1_COLORS["warning_surface"]};
+                border: 1px solid {DESIGN_V1_COLORS["warning_border"]};
+                border-radius: 8px;
+            }}
+            QLabel#SyncReminderText {{
+                color: {DESIGN_V1_COLORS["warning_text"]};
+                font-size: 12px;
+                border: none;
+                background: transparent;
+            }}
+            """
+        )
+        reminder_layout = QVBoxLayout(reminder)
+        reminder_layout.setContentsMargins(10, 8, 10, 8)
+        reminder_layout.setSpacing(6)
+        reminder_label = QLabel("", reminder)
+        reminder_label.setObjectName("SyncReminderText")
+        reminder_label.setWordWrap(True)
+        reminder_layout.addWidget(reminder_label)
+        reminder_actions = QHBoxLayout()
+        reminder_actions.setContentsMargins(0, 0, 0, 0)
+        reminder_actions.setSpacing(8)
+        reminder_actions.addStretch(1)
+        btn_sync_now = make_button("立即同步", variant="secondary")
+        btn_sync_now.clicked.connect(lambda: window._sync_reminder_now_clicked())
+        btn_dismiss = make_button("关闭", variant="ghost")
+        btn_dismiss.setAccessibleName("关闭同步提醒")
+        btn_dismiss.clicked.connect(lambda: window._dismiss_sync_reminder())
+        reminder_actions.addWidget(btn_sync_now)
+        reminder_actions.addWidget(btn_dismiss)
+        reminder_layout.addLayout(reminder_actions)
+        reminder.hide()
+        task_layout.addWidget(reminder)
+        window.overview_sync_reminder = reminder
+        window.lbl_hci_sync_reminder = reminder_label
+        window.btn_hci_sync_reminder_now = btn_sync_now
+        window.btn_hci_sync_reminder_dismiss = btn_dismiss
+
         window.btn_hci_dashboard_import = btn_local
         window.btn_hci_dashboard_sync = btn_sync
         window.btn_hci_dashboard_recheck = btn_recheck
@@ -644,6 +694,12 @@ def apply_dashboard_hci_v1(page: QWidget | None) -> None:
 
     _install_dashboard_refresh(window)
     _sync_dashboard_hci(window)
+    refresh_sync = getattr(window, "_refresh_sync_status_ui", None)
+    if callable(refresh_sync):
+        refresh_sync()
+    refresh_pending = getattr(window, "_refresh_pending_reimbursement_ui", None)
+    if callable(refresh_pending):
+        refresh_pending()
 
 
 def _review_progress_text(window) -> str:
