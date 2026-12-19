@@ -51,7 +51,7 @@ def style_dialog_form(dialog, layout, form, title, hint=""):
         heading.setProperty("class", "DialogTitle")
         layout.insertWidget(0, heading)
     if hint:
-        description = QLabel(hint, dialog)
+        description = QLabel(hint.removesuffix("。"), dialog)
         description.setWordWrap(True)
         description.setProperty("class", "DialogHint")
         layout.insertWidget(1, description)

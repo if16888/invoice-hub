@@ -243,7 +243,7 @@ class SettingsActionClarityTests(unittest.TestCase):
                 window.settings_company_profile_values["单位名称"].text(),
                 "示例科技有限公司",
             )
-            self.assertEqual(window.btn_settings_mailbox_add.text(), "＋ 添加邮箱账号")
+            self.assertEqual(window.btn_settings_mailbox_add.text(), "添加邮箱账号")
             self.assertGreaterEqual(window.btn_settings_mailbox_add.minimumWidth(), 132)
             self.assertEqual(window.btn_settings_mailbox_add.property("variant"), "primary")
             self.assertTrue(window.lbl_version.isHidden())

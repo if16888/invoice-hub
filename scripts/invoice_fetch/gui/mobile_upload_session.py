@@ -519,7 +519,7 @@ class MobileUploadSessionPanel(QFrame):
         desc = QLabel(
             "从手机上传发票原件、行程单或证明材料。\n"
             "手机和电脑需要连接同一局域网。\n"
-            "服务仅在本机局域网开启，原件经明文 HTTP 传输；请仅在受信任网络使用，用完请停止服务。"
+            "服务仅在本机局域网开启，原件经明文 HTTP 传输；请仅在受信任网络使用，用完请停止服务"
         )
         desc.setWordWrap(True); desc.setProperty("class", "SectionHint")
         self.lbl_idle_network = QLabel(
@@ -557,7 +557,7 @@ class MobileUploadSessionPanel(QFrame):
         page = QWidget(self)
         layout = QVBoxLayout(page); layout.setContentsMargins(0, 0, 0, 0); layout.setSpacing(8)
         title = QLabel("正在启动手机上传…"); title.setProperty("class", "SectionTitle")
-        description = QLabel("正在检测局域网并创建临时上传地址。")
+        description = QLabel("正在检测局域网并创建临时上传地址")
         description.setProperty("class", "SectionHint")
         layout.addWidget(title); layout.addWidget(description); layout.addStretch(1)
         return page
@@ -611,7 +611,7 @@ class MobileUploadSessionPanel(QFrame):
         self.lbl_lan_client_access = self._responsive_label("尚未确认")
         self.lbl_last_access = self._responsive_label("—")
         self.lbl_lan_access_hint = WrappedTextLabel(
-            "仅在受信任的局域网使用；原件经明文 HTTP 传输，用完请点击“停止服务”。"
+            "仅在受信任的局域网使用；原件经明文 HTTP 传输，用完请点击“停止服务”"
         )
         self.lbl_lan_access_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.lbl_lan_access_hint.setWordWrap(True)
@@ -696,7 +696,7 @@ class MobileUploadSessionPanel(QFrame):
         page = QWidget(self)
         layout = QVBoxLayout(page); layout.setContentsMargins(0, 0, 0, 0); layout.setSpacing(8)
         title = QLabel("无法启动手机上传"); title.setProperty("class", "SectionTitle")
-        self.lbl_error = QLabel("未找到可用网络，或端口启动失败。")
+        self.lbl_error = QLabel("未找到可用网络，或端口启动失败")
         self.lbl_error.setWordWrap(True); self.lbl_error.setProperty("class", "SectionHint")
         actions = QHBoxLayout()
         self.btn_retry = make_button("重试", variant="primary")
@@ -825,7 +825,7 @@ class MobileUploadSessionPanel(QFrame):
     def _show_error(self, message):
         self.btn_start.setEnabled(True)
         self.btn_dev_firewall.setVisible(False)
-        self.lbl_error.setText(message or "未找到可用网络，或端口启动失败。")
+        self.lbl_error.setText(message or "未找到可用网络，或端口启动失败")
         self.stack.setCurrentWidget(self.error_page)
         self._apply_import_workspace_hint()
 
@@ -899,23 +899,23 @@ class MobileUploadSessionPanel(QFrame):
         development_mode = bool(data.get("development_mode"))
         if state == "rule_present":
             summary = "已允许 · 仅私人网络"
-            hint = "手机仍无法连接时，请使用“手机连接排查”。"
+            hint = "手机仍无法连接时，请使用“手机连接排查”"
             button_visible = False
         elif state in {"rule_missing", "rule_disabled"}:
             summary = "未授权"
-            hint = "点击“允许手机访问”，仅对当前程序的私人网络开放。"
+            hint = "点击“允许手机访问”，仅对当前程序的私人网络开放"
             button_visible = True
         elif state == "supported" and development_mode:
             summary = "本次访问尚未允许"
-            hint = "启动服务后，可仅为本次端口授权。"
+            hint = "启动服务后，可仅为本次端口授权"
             button_visible = False
         elif state == "non_windows":
             summary = "当前系统不支持"
-            hint = "请在 Windows 正式构建中验证局域网访问。"
+            hint = "请在 Windows 正式构建中验证局域网访问"
             button_visible = False
         else:
             summary = "无法确认"
-            hint = "可重试授权，或使用“手机连接排查”。"
+            hint = "可重试授权，或使用“手机连接排查”"
             button_visible = True
         self._firewall_status = status
         self.lbl_idle_firewall.setText(f"Windows 防火墙：{summary}")
@@ -956,17 +956,17 @@ class MobileUploadSessionPanel(QFrame):
         elif development_mode and state == "rule_disabled":
             if hasattr(self, "lbl_firewall_state"):
                 self.lbl_firewall_state.setText("本次访问尚未允许")
-                self.lbl_firewall_hint.setText("开发测试规则处于禁用状态。点击“允许本次访问”将重新启用并更新为当前端口。")
+                self.lbl_firewall_hint.setText("开发测试规则处于禁用状态。点击“允许本次访问”将重新启用并更新为当前端口")
             self.lbl_idle_firewall.setText("Windows 防火墙：本次访问尚未允许")
         elif development_mode and state == "rule_missing":
             if hasattr(self, "lbl_firewall_state"):
                 self.lbl_firewall_state.setText("本次访问尚未允许")
-                self.lbl_firewall_hint.setText("点击“允许本次访问”，仅开放当前端口。")
+                self.lbl_firewall_hint.setText("点击“允许本次访问”，仅开放当前端口")
             self.lbl_idle_firewall.setText("Windows 防火墙：本次访问尚未允许")
         elif development_mode and state == "unknown":
             if hasattr(self, "lbl_firewall_state"):
                 self.lbl_firewall_state.setText("本次访问尚未允许")
-                self.lbl_firewall_hint.setText(data.get("reason") or "无法确认开发测试授权状态。")
+                self.lbl_firewall_hint.setText(data.get("reason") or "无法确认开发测试授权状态")
             self.lbl_idle_firewall.setText("Windows 防火墙：本次访问尚未允许")
         self.btn_idle_dev_firewall_cleanup.setVisible(development_mode and rule_present)
         self._update_dev_firewall_buttons()
@@ -1027,7 +1027,7 @@ class MobileUploadSessionPanel(QFrame):
             QMessageBox.Yes,
         )
         if answer != QMessageBox.Yes:
-            self.lbl_firewall_hint.setText("未授权。你仍可使用本地导入或邮箱扫描。")
+            self.lbl_firewall_hint.setText("未授权。你仍可使用本地导入或邮箱扫描")
             self.lbl_idle_firewall.setText("Windows 防火墙：未授权")
             return
         self.btn_idle_firewall_authorize.setEnabled(False)

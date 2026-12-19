@@ -5,7 +5,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QFrame, QPushButton
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton
 
 from scripts.invoice_fetch.gui.app import InvoiceReviewApp
 from scripts.invoice_fetch.gui.settings_common import StructuredSettingsSurface, _normalize_ai
@@ -68,8 +68,34 @@ class SettingsPagesBaselineTests(unittest.TestCase):
                 self.assertEqual(privacy.values["处理方式"].text(), "本地处理")
                 self.assertEqual(privacy.values["凭据存储"].text(), "Windows 凭据管理器")
                 self.assertIn("脱敏", privacy.values["配置与日志"].text())
-                buttons = [button.text() for button in privacy.findChildren(QPushButton)]
+                buttons = {button.text(): button for button in privacy.findChildren(QPushButton)}
                 self.assertIn("导出脱敏诊断包", buttons)
+                # The theme selector is a field, not a footer action next to
+                # the diagnostics button.
+                footer_widgets = [
+                    privacy.footer_layout.itemAt(index).widget()
+                    for index in range(privacy.footer_layout.count())
+                    if privacy.footer_layout.itemAt(index).widget() is not None
+                ]
+                self.assertIs(window.combo_settings_theme.parent(), privacy)
+                self.assertLessEqual(window.combo_settings_theme.width(), 160)
+                self.assertNotIn(window.combo_settings_theme, footer_widgets)
+                self.assertIn(buttons["导出脱敏诊断包"], footer_widgets)
+            finally:
+                window.close()
+
+    def test_runtime_page_hides_full_paths_in_visible_text(self):
+        with tempfile.TemporaryDirectory() as td:
+            window = self.make_window(td)
+            try:
+                runtime = window.lbl_settings_runtime
+                self.assertNotIn(str(Path(td)), runtime.values["数据库"].text())
+                self.assertNotIn("runtime", runtime.values["日志目录"].text())
+                self.assertEqual(
+                    runtime.values["数据库"].toolTip(),
+                    str(Path(td) / "settings-pages.db"),
+                )
+                self.assertTrue(runtime.values["日志目录"].toolTip().endswith("logs"))
             finally:
                 window.close()
 
@@ -80,6 +106,9 @@ class SettingsPagesBaselineTests(unittest.TestCase):
                 page = window.settings_tabs.widget(1)
                 self.assertEqual(len(page.findChildren(QFrame, "AISettingsDetailSurface")), 1)
                 self.assertEqual(page.findChildren(ReadOnlyDetailPanel), [])
+                label_texts = [label.text() for label in page.findChildren(QLabel)]
+                self.assertIn("AI 服务", label_texts)
+                self.assertNotIn("Provider", label_texts)
                 window.settings_ai_profile_list.addItem("Synthetic")
                 window._settings_ai_state = {"enabled": True, "key_source": "profile", "paused": False}
                 _normalize_ai(window)

@@ -12,12 +12,13 @@ from .theme import Theme
 
 def build_qss() -> str:
     """Build the application UI Kit stylesheet from Design v1 aliases."""
-    from ..dark_mode import prefers_dark
+    from ..dark_mode import dark_active
 
-    chevron_name = "chevron_down_dark.svg" if prefers_dark() else "chevron_down.svg"
+    dark = dark_active()
+    chevron_name = "chevron_down_dark.svg" if dark else "chevron_down.svg"
     chevron = (Path(__file__).resolve().parent.parent / "assets" / "icons" / chevron_name).as_posix()
     icon_dir = Path(__file__).resolve().parent.parent / 'assets' / 'icons'
-    state_suffix = '_dark' if prefers_dark() else ''
+    state_suffix = '_dark' if dark else ''
     check_mark = (icon_dir / f'checkbox_checked{state_suffix}.svg').as_posix()
     partial_mark = (icon_dir / f'checkbox_partial{state_suffix}.svg').as_posix()
     up_arrow = (icon_dir / f'chevron_up{state_suffix}.svg').as_posix()

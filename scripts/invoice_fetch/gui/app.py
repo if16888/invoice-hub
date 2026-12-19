@@ -44,6 +44,16 @@ from ..config import PROJECT_ROOT, RUNTIME_DIR, load_config_safe, save_config
 from ..export_paths import resolve_export_directory
 from ..diagnostics import collect_app_info, export_diagnostics_zip
 from ..reimbursement import amount_total, currency_total, currency_amounts, financial_rows, buyer_warning, format_amount_total, get_date_warning, format_currency_amount
+from ..followup_state import (
+    format_currency_totals,
+    format_failure_item,
+    group_pending_failures,
+    pending_reimbursement_headline,
+    pending_reimbursement_month_lines,
+    reimbursement_history_entry_text,
+    sync_history_entry_text,
+    sync_reminder_state,
+)
 from ..review_status import TO_REVIEW, APPROVED, IGNORED, ERROR
 from ..redownload import (
     REDOWNLOAD_MODE_BATCH,
@@ -311,9 +321,9 @@ class QueueBadgeDelegate(QStyledItemDelegate):
             style.drawControl(QStyle.CE_ItemViewItem, text_option, painter, option.widget)
             return
 
-        from .dark_mode import DARK_COLOR_MAP, prefers_dark
+        from .dark_mode import DARK_COLOR_MAP, dark_active
 
-        colors = DARK_COLOR_MAP if prefers_dark() else {}
+        colors = DARK_COLOR_MAP if dark_active() else {}
         fill = QColor(colors.get(badge["fill"].upper(), badge["fill"]))
         stroke = QColor(colors.get(badge["stroke"].upper(), badge["stroke"]))
         text_color = QColor(colors.get(badge["text"].upper(), badge["text"]))
@@ -424,6 +434,8 @@ class SingleTaskMailboxDialog(QDialog):
         self.email_preview.setWordWrap(True)
         self.email_preview.setProperty("class", "DialogHint")
         self.btn_server_options = make_button("服务器设置", variant="secondary")
+        self.btn_server_options.setIcon(IconProvider.icon("chevron_down"))
+        self.btn_server_options.setToolTip("展开或收起 IMAP 服务器设置")
         self.btn_server_options.setCheckable(True)
         self.txt_server = QLineEdit()
         self.spin_port = QSpinBox()
@@ -505,7 +517,9 @@ class SingleTaskMailboxDialog(QDialog):
         self.mailbox_form.setRowVisible(self.spin_port, expanded)
         # Chevron makes the disclosure affordance explicit; the full-width
         # button otherwise reads like a disabled text field.
-        self.btn_server_options.setText("收起服务器设置 ⌃" if expanded else "服务器设置 ⌄")
+        self.btn_server_options.setIcon(
+            IconProvider.icon("chevron_up" if expanded else "chevron_down")
+        )
 
     def _provider_defaults(self, provider: str) -> tuple[str, int]:
         defaults = {
@@ -555,14 +569,14 @@ class SingleTaskMailboxDialog(QDialog):
         provider = self.combo_provider.currentData()
         email = complete_mailbox_address(self.txt_email.text(), provider)
         if not email or email.count("@") != 1 or any(c.isspace() for c in email) or not all(email.split("@")) or "." not in email.split("@")[-1]:
-            self.lbl_form_error.setText("请填写有效的邮箱账号或完整邮箱地址。")
+            self.lbl_form_error.setText("请填写有效的邮箱账号或完整邮箱地址")
             self.lbl_form_error.show()
             self.txt_email.setFocus()
             return
         server = self.txt_server.text().strip()
         if not server:
             self.btn_server_options.setChecked(True)
-            self.lbl_form_error.setText("请填写企业邮箱的 IMAP 服务器。")
+            self.lbl_form_error.setText("请填写企业邮箱的 IMAP 服务器")
             self.lbl_form_error.show()
             self.txt_server.setFocus()
             return
@@ -700,7 +714,7 @@ class SingleTaskAiProfileDialog(QDialog):
         provider = self.combo_provider.currentText().strip()
         model = self.txt_model.text().strip()
         if not provider or not model:
-            QMessageBox.warning(self, "AI 配置不完整", "请先填写 Provider 和模型。")
+            QMessageBox.warning(self, "AI 配置不完整", "请先选择 AI 服务并填写模型。")
             return
         profile = dict(self._source_profile)
         profile.update(
@@ -796,6 +810,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self._deferred_init_done = False
         self._first_load_notice = None
         self._last_scan_summary = {}
+        self._sync_reminder_dismissed: set[str] = set()
+        self._sync_reminder_keys: list[str] = []
+        self._pending_issue_groups: list[dict] = []
         self._import_activities: list[ImportActivity] = []
         self._mobile_upload_processing = False
         self._review_scope_ids: tuple[int, ...] = ()
@@ -1414,7 +1431,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         else:
             nav_collapsed = bool(self._nav_collapsed_manual)
         self._nav_compact = nav_collapsed
-        self.txt_search.setPlaceholderText("搜索票号、销售方或金额   Ctrl + F")
+        self.txt_search.setPlaceholderText("搜索票号、销售方或金额  Ctrl+F")
         self.txt_search.setToolTip("搜索票号、销售方、购买方、金额或邮件主题（Ctrl+F）")
         nav_width = (
             SIDEBAR_COLLAPSED_WIDTH
@@ -1870,7 +1887,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_review_scope_duplicates.hide()
         main_layout.addWidget(self.btn_review_scope_duplicates, 0, Qt.AlignLeft)
         self.btn_soft_duplicate_review = make_button(
-            "无票号疑似重复复核",
+            "疑似重复复核",
             variant="secondary",
             tooltip="找出销售方、费用日期、金额和币种都相同但没有发票号码的疑似重复记录，逐对核对原件后确认",
         )
@@ -1882,10 +1899,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         completion_layout = QHBoxLayout(self.review_scope_completion)
         completion_layout.setContentsMargins(0, 0, 0, 0)
         completion_layout.setSpacing(8)
-        completion_layout.addWidget(QLabel("本次新增已处理完成。"))
-        btn_scope_dashboard = make_button("返回今日工作台", variant="secondary")
+        completion_layout.addWidget(QLabel("本次新增已处理完成"))
+        btn_scope_dashboard = make_button("返回工作台", variant="secondary")
         btn_scope_dashboard.clicked.connect(self._return_from_review_scope)
-        btn_scope_history = make_button("继续处理历史待办", variant="primary")
+        btn_scope_history = make_button("处理历史待办", variant="primary")
         btn_scope_history.clicked.connect(self._continue_historical_review)
         completion_layout.addWidget(btn_scope_dashboard)
         completion_layout.addWidget(btn_scope_history)
@@ -1932,7 +1949,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         action_layout.setSpacing(8)
 
         self.txt_search = QLineEdit(self.workbench_top_toolbar)
-        self.txt_search.setPlaceholderText("搜索发票号 / 销售方 / 购买方 / 金额 / 邮件主题    Ctrl + F")
+        self.txt_search.setPlaceholderText("搜索发票号 / 销售方 / 购买方 / 金额 / 邮件主题  Ctrl+F")
         self.txt_search.setClearButtonEnabled(True)
         self.txt_search.addAction(IconProvider.icon("search"), QLineEdit.LeadingPosition)
         self.txt_search.textChanged.connect(self._schedule_invoice_reload)
@@ -1977,7 +1994,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_toolbar_export.clicked.connect(self._export_claim_package)
         action_layout.addWidget(self.btn_toolbar_export)
 
-        self.btn_more = make_button("更多  ▼", variant="toolbar")
+        self.btn_more = make_button("更多", variant="toolbar")
         self.btn_toolbar_help = QToolButton(self.workbench_top_toolbar)
         self.btn_toolbar_help.setObjectName("WorkbenchTopIconButton")
         self.btn_toolbar_help.setIcon(IconProvider.icon("help"))
@@ -2001,7 +2018,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.more_menu.setToolTipsVisible(True)
 
         self.action_soft_duplicate_review = self._make_menu_action(
-            "无票号疑似重复复核",
+            "疑似重复复核",
             "warning",
             self._open_soft_duplicate_review,
             "复核无票号但疑似重复的记录",
@@ -2034,7 +2051,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             "导出脱敏诊断包", "download", self._export_diagnostics_package, "导出可用于反馈的脱敏诊断包"
         )
         self.action_github_issues = self._make_menu_action(
-            "打开 GitHub Issues", "help", self._open_github_issues, "打开公开 Issue 反馈入口"
+            "问题反馈", "help", self._open_github_issues, "打开公开 Issue 反馈入口"
         )
         self.more_menu.addAction(self.action_refresh)
         self.more_menu.addAction(self.action_soft_duplicate_review)
@@ -2259,10 +2276,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         self._ledger_font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
         self._ledger_font.setPixelSize(12)
-        from .dark_mode import dark_stylesheet, prefers_dark
-
-        secondary = DESIGN_V1_COLORS["muted"]
-        self._ledger_secondary_color = QColor(dark_stylesheet(secondary) if prefers_dark() else secondary)
+        self._ledger_secondary_color = self._ledger_secondary_qcolor()
         self.table = QTableWidget()
         self.table.setColumnCount(len(VISIBLE_COLUMN_DEFINITIONS))
         self.table.setHorizontalHeaderLabels([label for _key, label in VISIBLE_COLUMN_DEFINITIONS])
@@ -2325,7 +2339,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.lbl_empty_title.setAlignment(Qt.AlignCenter)
         empty_layout.addWidget(self.lbl_empty_title)
 
-        self.lbl_guide = QLabel("导入后即可核对票面、补充材料，并生成报销包。")
+        self.lbl_guide = QLabel("导入后即可核对票面、补充材料，并生成报销包")
         self.lbl_guide.setProperty("role", "guidePlain")
         self.lbl_guide.setAlignment(Qt.AlignCenter)
         self.lbl_guide.setWordWrap(True)
@@ -3503,11 +3517,397 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             return []
         return [line for line in lines[-max_lines:] if line.strip()]
 
+    def _configured_email_accounts(self) -> list[dict]:
+        from ..config import get_email_accounts, load_config_safe
+        cfg = getattr(self, "config", None) or load_config_safe()
+        try:
+            return [dict(account) for account in get_email_accounts(cfg)]
+        except Exception:
+            return []
+
+    @staticmethod
+    def _sync_account_key(account: dict) -> str:
+        return str(account.get("mailbox_key") or account.get("address") or "legacy").strip() or "legacy"
+
+    def _sync_status_entries(self) -> list[dict]:
+        from ..config import is_outlook_like_account
+        from ..log_privacy import mask_email as _mask_email
+
+        accounts = self._configured_email_accounts()
+        latest_by_account: dict[str, dict] = {}
+        db = getattr(self, "db", None)
+        if db is not None and getattr(db, "is_open", False):
+            try:
+                latest_rows = db.get_latest_mailbox_sync_history() or {}
+                if isinstance(latest_rows, dict):
+                    latest_by_account = {
+                        str(key).strip().casefold(): row
+                        for key, row in latest_rows.items()
+                        if isinstance(row, dict)
+                    }
+            except Exception:
+                latest_by_account = {}
+        entries: list[dict] = []
+        for account in accounts:
+            key = self._sync_account_key(account)
+            address = str(account.get("address") or "").strip()
+            name = str(account.get("name") or "").strip()
+            if not name or name.casefold() == address.casefold():
+                name = _mask_email(address) or key
+            provider = str(account.get("provider") or "")
+            server = ""
+            imap = account.get("imap")
+            if isinstance(imap, dict):
+                server = str(imap.get("server") or "")
+            outlook = bool(is_outlook_like_account(provider, address, server))
+            latest = latest_by_account.get(key.casefold())
+            if outlook and not latest:
+                text = f"{name}：暂不支持 OAuth2（Outlook/Microsoft），未同步"
+            else:
+                text = sync_history_entry_text(name, latest)
+            reminder = sync_reminder_state(latest, account_outlook=outlook)
+            entries.append({
+                "key": key,
+                "name": name,
+                "address": address,
+                "outlook": outlook,
+                "latest": latest,
+                "text": text,
+                "reminder": reminder,
+            })
+        return entries
+
+    def _refresh_sync_status_ui(self) -> None:
+        label = getattr(self, "lbl_hci_sync_history", None)
+        entries = self._sync_status_entries()
+        if label is not None:
+            label.setText("\n".join(entry["text"] for entry in entries) or "尚未配置启用的邮箱账户")
+        banner = getattr(self, "overview_sync_reminder", None)
+        if banner is None:
+            return
+        dismissed = getattr(self, "_sync_reminder_dismissed", set())
+        active = [
+            entry for entry in entries
+            if entry["reminder"].get("show") and entry["key"] not in dismissed
+        ]
+        self._sync_reminder_keys = [entry["key"] for entry in active]
+        reminder_label = getattr(self, "lbl_hci_sync_reminder", None)
+        now_btn = getattr(self, "btn_hci_sync_reminder_now", None)
+        if not active:
+            banner.hide()
+            return
+        first = active[0]
+        if len(active) == 1:
+            text = f"{first['name']}：{first['reminder']['message']}"
+        else:
+            text = (
+                f"{first['name']} 等 {len(active)} 个账号："
+                f"{first['reminder']['message']}"
+            )
+        if reminder_label is not None:
+            reminder_label.setText(text)
+            reminder_label.setToolTip("\n".join(
+                f"{entry['name']}：{entry['reminder']['message']}" for entry in active
+            ))
+        if now_btn is not None:
+            now_btn.setText("立即同步")
+            now_btn.setEnabled(True)
+            now_btn.setToolTip("立即同步超期未同步的邮箱账号")
+        banner.show()
+
+    def _sync_reminder_now_clicked(self) -> None:
+        keys = list(getattr(self, "_sync_reminder_keys", []) or [])
+        if not keys:
+            self._switch_main_page("imports")
+            return
+        self._scan_email_clicked(
+            selected_keys=keys,
+            trigger_btn=getattr(self, "btn_hci_sync_reminder_now", None),
+        )
+
+    def _dismiss_sync_reminder(self) -> None:
+        dismissed = getattr(self, "_sync_reminder_dismissed", None)
+        if not isinstance(dismissed, set):
+            dismissed = set()
+            self._sync_reminder_dismissed = dismissed
+        dismissed.update(getattr(self, "_sync_reminder_keys", []) or [])
+        banner = getattr(self, "overview_sync_reminder", None)
+        if banner is not None:
+            banner.hide()
+
+    def _toggle_pending_months(self, checked: bool) -> None:
+        label = getattr(self, "lbl_overview_pending_months", None)
+        button = getattr(self, "btn_overview_pending_months", None)
+        if label is None or button is None:
+            return
+        summary = getattr(self, "_pending_reimbursement_summary", {}) or {}
+        has_months = bool(summary.get("months"))
+        label.setVisible(bool(checked) and has_months)
+        button.setArrowType(Qt.DownArrow if checked else Qt.RightArrow)
+        button.setAccessibleName(
+            ("收起" if checked else "展开") + "待报销月份分布"
+        )
+
+    def _refresh_pending_reimbursement_ui(self) -> None:
+        headline_label = getattr(self, "lbl_overview_pending_reimbursement", None)
+        if headline_label is None:
+            return
+        db = getattr(self, "db", None)
+        summary: dict = {"count": 0, "totals": {}, "months": []}
+        history: list[dict] = []
+        if db is not None and getattr(db, "is_open", False):
+            try:
+                summary = db.get_pending_reimbursement_summary() or summary
+            except Exception:
+                summary = {"count": 0, "totals": {}, "months": []}
+            try:
+                history = db.list_reimbursed_claim_history(limit=3) or []
+            except Exception:
+                history = []
+        self._pending_reimbursement_summary = summary
+        headline = pending_reimbursement_headline(summary)
+        headline_label.setText(headline)
+        headline_label.setToolTip(f"{headline}（按币种分别汇总）")
+        months = list(summary.get("months") or ())
+        month_button = getattr(self, "btn_overview_pending_months", None)
+        if month_button is not None:
+            month_button.setText("月份分布")
+            month_button.setToolTip(
+                f"查看 {len(months)} 个月的待报销分布" if months else "暂无待报销月份"
+            )
+            month_button.setEnabled(bool(months))
+            if not months and month_button.isChecked():
+                month_button.blockSignals(True)
+                month_button.setChecked(False)
+                month_button.blockSignals(False)
+        month_label = getattr(self, "lbl_overview_pending_months", None)
+        if month_label is not None:
+            month_label.setText("\n".join(pending_reimbursement_month_lines(summary)))
+            month_label.setVisible(bool(month_button is not None and month_button.isChecked() and months))
+        create_button = getattr(self, "btn_hci_create_period_claim", None)
+        if create_button is not None:
+            count = int(summary.get("count", 0) or 0)
+            create_button.setText("新建本期报销")
+            create_button.setEnabled(count > 0)
+            create_button.setToolTip(
+                f"新建报销组并自动带入 {count} 张待报销发票"
+                if count
+                else "当前没有待报销发票"
+            )
+        history_label = getattr(self, "lbl_overview_reimbursed_history", None)
+        if history_label is not None:
+            if history:
+                history_label.setText("\n".join(
+                    reimbursement_history_entry_text(item) for item in history[:3]
+                ))
+            else:
+                history_label.setText("暂无已报销记录")
+
+    def _create_period_reimbursement_claim(self, claim_name: str | None = None):
+        if isinstance(claim_name, bool):
+            claim_name = None
+        db = getattr(self, "db", None)
+        if db is None or not getattr(db, "is_open", False):
+            return None
+        try:
+            pending = db.list_pending_reimbursement_invoices()
+        except Exception as exc:
+            _log.warning("Unable to list pending reimbursement invoices: %s", type(exc).__name__)
+            QMessageBox.warning(self, "无法新建本期报销", "暂时无法读取待报销发票，请稍后重试。")
+            return None
+        if not pending:
+            self.statusBar().showMessage("当前没有待报销发票。", 4000)
+            self._refresh_overview_page()
+            return None
+        if claim_name is None:
+            default_name = f"{datetime.now().strftime('%Y-%m')} 本期报销"
+            entered, accepted = QInputDialog.getText(
+                self,
+                "新建本期报销",
+                f"将自动带入 {len(pending)} 张待报销发票，报销组名称：",
+                text=default_name,
+            )
+            if not accepted:
+                return None
+            claim_name = str(entered or "").strip()
+        name = str(claim_name or "").strip() or f"{datetime.now().strftime('%Y-%m')} 本期报销"
+        if not self._try_begin_data_operation("新建本期报销"):
+            return None
+        try:
+            claim_id = db.create_claim_group(name)
+            added = 0
+            for invoice in pending:
+                if db.add_invoice_to_claim(claim_id, int(invoice["id"])):
+                    added += 1
+            if added == 0:
+                try:
+                    db.delete_claim_group_if_empty(claim_id)
+                except Exception:
+                    pass
+                QMessageBox.warning(
+                    self,
+                    "未加入发票",
+                    "待报销发票状态已变化，未能加入新报销组，请刷新后重试。",
+                )
+                self._refresh_overview_page()
+                return None
+            self.statusBar().showMessage(
+                f"已新建“{name}”并带入 {added} 张待报销发票。",
+                6000,
+            )
+            self._load_claims(selected_claim_id=claim_id)
+            self._load_invoices()
+            self._refresh_overview_page()
+            self._refresh_export_page()
+            self._switch_main_page("export")
+            group_list = getattr(self, "export_group_list", None)
+            if group_list is not None:
+                for row in range(group_list.count()):
+                    item = group_list.item(row)
+                    if item is not None and item.data(Qt.UserRole) == claim_id:
+                        group_list.setCurrentRow(row)
+                        break
+            return claim_id
+        except Exception as exc:
+            _log.error("Failed to create period reimbursement claim: %s", type(exc).__name__)
+            QMessageBox.critical(
+                self,
+                "新建本期报销失败",
+                "报销组未能创建或带入发票，请检查本地数据后重试。",
+            )
+            return None
+        finally:
+            self._end_data_operation("新建本期报销")
+
+    def _pending_failure_groups(self) -> list[dict]:
+        db = getattr(self, "db", None)
+        if db is None or not getattr(db, "is_open", False):
+            return []
+        try:
+            items = db.list_pending_failures() or []
+        except Exception:
+            return []
+        return group_pending_failures(items)
+
+    def _pending_failure_account_names(self) -> dict[str, str]:
+        names: dict[str, str] = {}
+        for account in self._configured_email_accounts():
+            key = self._sync_account_key(account)
+            address = str(account.get("address") or "").strip()
+            name = str(account.get("name") or "").strip()
+            if not name or name.casefold() == address.casefold():
+                name = mask_email(address) or key
+            names[key] = name
+        return names
+
+    def _refresh_pending_issues_ui(self) -> None:
+        groups = self._pending_failure_groups()
+        self._pending_issue_groups = groups
+        panel = getattr(self, "import_pending_issues_panel", None)
+        if panel is None:
+            return
+        total = sum(int(group.get("count", 0) or 0) for group in groups)
+        panel.setVisible(bool(groups))
+        if not groups:
+            return
+        title = getattr(self, "lbl_import_pending_title", None)
+        if title is not None:
+            title.setText(f"待处理 {total} 项")
+        summary = getattr(self, "lbl_import_pending_summary", None)
+        if summary is not None:
+            summary.setText(" · ".join(
+                f"{group['label']} {int(group.get('count', 0) or 0)}"
+                for group in groups
+            ))
+        names = self._pending_failure_account_names()
+        layout = getattr(self, "import_pending_groups_layout", None)
+        if layout is not None:
+            while layout.count():
+                item = layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.hide()
+                    widget.setParent(None)
+                    widget.deleteLater()
+            for group in groups:
+                row = QWidget(panel)
+                row_layout = QVBoxLayout(row)
+                row_layout.setContentsMargins(0, 0, 0, 0)
+                row_layout.setSpacing(2)
+                heading = QLabel(
+                    f"{group['label']}（{int(group.get('count', 0) or 0)}）"
+                    + ("" if group.get("retryable") else " · 需要补授权码"),
+                    row,
+                )
+                heading.setProperty("class", "DetailFieldKey")
+                heading.setWordWrap(True)
+                row_layout.addWidget(heading)
+                for entry in list(group.get("items") or ())[:3]:
+                    detail = QLabel(format_failure_item(entry, account_names=names), row)
+                    detail.setWordWrap(True)
+                    detail.setProperty("class", "SectionHint")
+                    row_layout.addWidget(detail)
+                extra = len(group.get("items") or ()) - 3
+                if extra > 0:
+                    more = QLabel(f"另有 {extra} 项同原因待处理", row)
+                    more.setProperty("class", "SectionHint")
+                    row_layout.addWidget(more)
+                layout.addWidget(row)
+        retry_btn = getattr(self, "btn_import_retry_pending", None)
+        if retry_btn is not None:
+            retry_keys = sorted({
+                str(key)
+                for group in groups if group.get("retryable")
+                for key in (group.get("mailbox_keys") or ())
+                if str(key).strip()
+            })
+            retry_count = sum(int(group.get("retryable_count", 0) or 0) for group in groups)
+            retry_btn.setText("一键重试失败项")
+            retry_btn.setToolTip(
+                f"重试 {retry_count} 项可自动处理的失败"
+                if retry_count
+                else "当前没有可自动重试的失败项"
+            )
+            retry_btn.setVisible(bool(retry_keys))
+            retry_btn.setEnabled(bool(retry_keys))
+        reauth_btn = getattr(self, "btn_import_reauth_pending", None)
+        if reauth_btn is not None:
+            needs_reauth = any(not group.get("retryable") for group in groups)
+            reauth_btn.setVisible(needs_reauth)
+            reauth_btn.setEnabled(needs_reauth)
+
+    def _retry_pending_failures(self, mailbox_keys: list[str] | None = None) -> None:
+        if mailbox_keys is None:
+            groups = self._pending_failure_groups()
+            keys = sorted({
+                str(key)
+                for group in groups if group.get("retryable")
+                for key in (group.get("mailbox_keys") or ())
+                if str(key).strip()
+            })
+        else:
+            keys = sorted({str(key) for key in mailbox_keys if str(key).strip()})
+        if not keys:
+            QMessageBox.information(self, "暂无重试项", "当前没有可自动重试的失败项；授权问题请先补授权码。")
+            return
+        self.write_log(f" [待处理] 准备重试 {len(keys)} 个账号的失败项。")
+        self._scan_email_clicked(
+            selected_keys=keys,
+            trigger_btn=getattr(self, "btn_import_scan_selected", None),
+            retry_failed=True,
+        )
+
+    def _open_reauth_from_pending(self) -> None:
+        self.statusBar().showMessage("请在邮箱账户中补充授权码后重新同步。", 5000)
+        self._switch_main_page("settings", sub_tab=1)
+
     def _refresh_overview_page(self) -> None:
         if self._defer_page_refresh("overview"):
             self.overview_dirty = True
             return
         self.overview_dirty = False
+        self._refresh_pending_reimbursement_ui()
+        self._refresh_sync_status_ui()
         performance_trace = self._performance_probe.begin("list_refresh", surface="overview")
         self._overview_defer_materials = True
         try:
@@ -3572,7 +3972,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             getattr(self, "_last_review_scope_error", None),
         )
         if self._mobile_upload_processing:
-            self.lbl_overview_recent_imports.setText("正在处理本批手机上传，完成后可进入审核。")
+            self.lbl_overview_recent_imports.setText("正在处理本批手机上传，完成后可进入审核")
             self.btn_overview_new_review.setText("正在处理本批上传…")
             self.btn_overview_new_review.setEnabled(False)
             self.btn_overview_new_review.setVisible(True)
@@ -3599,7 +3999,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.btn_overview_new_review.setEnabled(True)
             self.btn_overview_history_review.setText("继续历史待办")
         else:
-            self.lbl_overview_recent_imports.setText("默认仅同步新邮件，已有记录保持原样。")
+            self.lbl_overview_recent_imports.setText("默认仅同步新邮件，已有记录保持原样")
             self.btn_overview_new_review.setEnabled(True)
             self.btn_overview_new_review.setVisible(False)
             self.btn_overview_history_review.setText("开始审核")
@@ -3608,11 +4008,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         )
         if hasattr(self, "lbl_overview_next_actions"):
             if metrics["to_review"] > 0:
-                self.lbl_overview_next_actions.setText("建议顺序：优先清待审核，再回头处理异常和待补全。")
+                self.lbl_overview_next_actions.setText("建议顺序：优先清待审核，再回头处理异常和待补全")
             elif metrics["needs_fix"] > 0 or metrics["error"] > 0:
-                self.lbl_overview_next_actions.setText("审核队列已经清空，下一步优先补材料或处理异常。")
+                self.lbl_overview_next_actions.setText("审核队列已经清空，下一步优先补材料或处理异常")
             else:
-                self.lbl_overview_next_actions.setText("当前队列较干净，可以直接检查报销组并准备导出。")
+                self.lbl_overview_next_actions.setText("当前队列较干净，可以直接检查报销组并准备导出")
         if hasattr(self, "lbl_overview_export_hint"):
             self.lbl_overview_export_hint.setText(
                 "正在检查报销组原件和材料…" if metrics.get("materials_pending") else
@@ -4064,8 +4464,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
     def _toggle_import_rules(self, checked: bool) -> None:
         """Progressive disclosure for the scan-rule reference block."""
         self.import_rules_detail.setVisible(bool(checked))
-        self.btn_import_rules_toggle.setText(
-            "收起扫描规则" if checked else "查看扫描规则"
+        self.btn_import_rules_toggle.setArrowType(
+            Qt.DownArrow if checked else Qt.RightArrow
+        )
+        self.btn_import_rules_toggle.setAccessibleName(
+            "收起扫描规则" if checked else "展开扫描规则"
         )
 
     def _run_import_primary_action(self) -> None:
@@ -4283,6 +4686,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             cfg = getattr(self, "config", None) or load_config_safe()
             accounts = get_email_accounts(cfg)
             self.mail_account_checkboxes = []
+            sync_entries = {
+                entry["key"].casefold(): entry
+                for entry in self._sync_status_entries()
+            }
+            from ..config import is_outlook_like_account
 
             if not accounts:
                 empty_row = QWidget()
@@ -4299,8 +4707,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             else:
                 for acc in accounts:
                     row_widget = QWidget()
-                    row_layout = QHBoxLayout(row_widget)
-                    row_layout.setContentsMargins(6, 4, 6, 4)
+                    row_outer = QVBoxLayout(row_widget)
+                    row_outer.setContentsMargins(6, 4, 6, 4)
+                    row_outer.setSpacing(2)
+                    row_layout = QHBoxLayout()
+                    row_layout.setContentsMargins(0, 0, 0, 0)
                     row_layout.setSpacing(8)
 
                     display_name = str(acc.get("name") or acc.get("address") or "未命名").strip()
@@ -4321,6 +4732,26 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     row_layout.addWidget(make_badge(provider.upper(), variant="info"))
                     row_layout.addWidget(make_badge(f"最近 {months} 个月", variant="muted"))
                     row_layout.addStretch()
+                    row_outer.addLayout(row_layout)
+
+                    account_key = self._sync_account_key({
+                        "mailbox_key": acc.get("mailbox_key") or acc.get("address"),
+                        "address": acc.get("address"),
+                    })
+                    entry = sync_entries.get(account_key.casefold())
+                    sync_text = entry["text"] if entry is not None else "尚未同步"
+                    if entry is None:
+                        outlook = is_outlook_like_account(
+                            provider,
+                            str(acc.get("address") or ""),
+                            str((acc.get("imap") or {}).get("server") or "") if isinstance(acc.get("imap"), dict) else "",
+                        )
+                        if outlook:
+                            sync_text = f"{display_name}：暂不支持 OAuth2（Outlook/Microsoft），未同步"
+                    sync_label = QLabel(sync_text)
+                    sync_label.setProperty("class", "SectionHint")
+                    sync_label.setWordWrap(True)
+                    row_outer.addWidget(sync_label)
 
                     self.mail_checklist_layout.addWidget(row_widget)
                     self.mail_account_checkboxes.append(chk)
@@ -4349,13 +4780,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 )
                 if hasattr(self, "lbl_import_recent_status"):
                     if failed_total > 0:
-                        self.lbl_import_recent_status.setText("当前有失败项，建议先查看失败明细，再决定是否补授权或重试。")
+                        self.lbl_import_recent_status.setText("当前有失败项，建议先查看失败明细，再决定是否补授权或重试")
                     else:
-                        self.lbl_import_recent_status.setText("最近一次扫描没有明显阻塞，可以继续拉取或切到审核页处理新增记录。")
+                        self.lbl_import_recent_status.setText("最近一次扫描没有明显阻塞，可以继续拉取或切到审核页处理新增记录")
             else:
-                self.lbl_mail_scan_summary.setText("最近扫描结果：暂无记录。点击“开始扫描”开始拉取。")
+                self.lbl_mail_scan_summary.setText("最近扫描结果：暂无记录。点击“开始扫描”开始拉取")
                 if hasattr(self, "lbl_import_recent_status"):
-                    self.lbl_import_recent_status.setText("当前没有失败项，也没有待补授权提醒。")
+                    self.lbl_import_recent_status.setText("当前没有失败项，也没有待补授权提醒")
 
         if hasattr(self, "btn_import_scan_selected"):
             cfg = getattr(self, "config", None) or load_config_safe()
@@ -4366,7 +4797,17 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             default_requires_auth = bool(default_acc and not has_auth_code(default_acc.get("address", "")))
             if hasattr(self, "btn_import_scan_selected"):
                 self.btn_import_scan_selected.setText("补授权码" if default_requires_auth else "开始扫描")
-                self.btn_import_scan_selected.setToolTip("先补充默认邮箱授权码" if default_requires_auth else "扫描选中的邮箱账号")
+                if default_requires_auth:
+                    scan_tip = "先补充默认邮箱授权码"
+                elif not accounts:
+                    scan_tip = "先添加并启用邮箱账户"
+                else:
+                    scan_tip = "扫描选中的邮箱账号"
+                self.btn_import_scan_selected.setToolTip(scan_tip)
+                # With no enabled account the primary action cannot succeed;
+                # keep it visible but disabled instead of offering a dead end.
+                if str(self.btn_import_scan_selected.property("busy") or "").lower() != "true":
+                    self.btn_import_scan_selected.setEnabled(bool(accounts))
             if hasattr(self, "import_mail_accounts_card") and default_acc:
                 default_label = str(default_acc.get("name") or default_acc.get("address") or "邮箱扫描").strip()
                 self.import_mail_accounts_card.set_title(default_label)
@@ -4376,6 +4817,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         if performance_trace is not None:
             performance_trace.mark("widget_rebuild")
+
+        self._refresh_pending_issues_ui()
+
+        if performance_trace is not None:
             performance_trace.finish("layout_schedule", surface="imports")
 
     def _show_duplicate_outcomes(self, _checked: bool = False) -> None:
@@ -4612,10 +5057,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 ):
                     row.set_value("—", None)
             if hasattr(self, "lbl_export_action_hint"):
-                self.lbl_export_action_hint.setText("先在审核页关联报销组，完整性检查才会生效。")
+                self.lbl_export_action_hint.setText("先在审核页关联报销组，完整性检查才会生效")
             if hasattr(self, "export_invoice_list"):
                 self.export_invoice_list.clear()
-                self.lbl_export_invoice_meta.setText("新建或选择报销组后，这里显示组内发票。")
+                self.lbl_export_invoice_meta.setText("新建或选择报销组后，这里显示组内发票")
             self.btn_run_export_page.setEnabled(False)
             return
         if hasattr(self, "export_group_list"):
@@ -4659,11 +5104,24 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             last_scan = self._format_scan_result_for_people(self._last_scan_summary).replace("最近扫描：", "")
         if hasattr(self, "lbl_settings_runtime"):
             self.lbl_settings_runtime.setText(
-                f"数据库：{db_file}\n日志目录：{RUNTIME_DIR / 'logs'}\n"
+                "数据库：本机应用数据库（点下方“打开数据目录”）\n"
+                "日志目录：本机日志目录（点下方“打开日志目录”）\n"
                 f"最近扫描：{last_scan}\n最近错误：{getattr(self.db, 'last_error', '') or '无'}"
             )
+            # Keep full paths one hover away, matching the data page below;
+            # screenshots/feedback of this page should not expose them.
+            runtime_values = getattr(self.lbl_settings_runtime, "values", None)
+            if isinstance(runtime_values, dict):
+                if "数据库" in runtime_values:
+                    runtime_values["数据库"].setToolTip(str(db_file))
+                if "日志目录" in runtime_values:
+                    runtime_values["日志目录"].setToolTip(str(RUNTIME_DIR / "logs"))
+            else:
+                self.lbl_settings_runtime.setToolTip(
+                    f"数据库：{db_file}\n日志目录：{RUNTIME_DIR / 'logs'}"
+                )
         if hasattr(self, "lbl_settings_privacy"):
-            self.lbl_settings_privacy.setText("敏感信息仍由系统凭据管理器保存；配置文件与日志只保留脱敏内容。")
+            self.lbl_settings_privacy.setText("敏感信息仍由系统凭据管理器保存；配置文件与日志只保留脱敏内容")
         if hasattr(self, "lbl_settings_data"):
             self.lbl_settings_data.setText(
                 f"数据库大小：{db_size / 1024 / 1024:.1f} MB\n"
@@ -5111,7 +5569,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if isinstance(summary, dict) and summary:
             self.lbl_settings_mailbox_scan_result.setText(self._format_scan_result_for_people(summary))
         else:
-            self.lbl_settings_mailbox_scan_result.setText("最近扫描结果：暂无记录。")
+            self.lbl_settings_mailbox_scan_result.setText("最近扫描结果：暂无记录")
 
     def _on_settings_mailbox_selection_changed(self) -> None:
         if not hasattr(self, "settings_mailbox_list") or self.settings_mailbox_list.currentRow() < 0:
@@ -5417,7 +5875,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             # It reappears (enabled) as soon as a profile exists below.
             self.btn_settings_ai_test.setVisible(False)
             self.btn_settings_ai_test.setEnabled(False)
-            self.btn_settings_ai_test.setToolTip("请先配置 AI Provider 和模型，再校验本地配置。")
+            self.btn_settings_ai_test.setToolTip("请先配置 AI 服务和模型，再校验本地配置。")
             self.settings_ai_more.setVisible(False)
             self._settings_ai_current_profile_id = ""
             self.lbl_settings_ai_provider.setText("—")
@@ -5426,7 +5884,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.lbl_settings_ai_session_state.setText("无可用会话")
             self.lbl_settings_ai_key_status.setText("API Key 状态：未配置")
             self.lbl_settings_ai_validation_status.setText("尚未校验本地配置")
-            self.lbl_settings_ai_failure_status.setText("失败状态：暂无 AI 配置。")
+            self.lbl_settings_ai_failure_status.setText("失败状态：暂无 AI 配置")
             return
 
         self.settings_ai_detail_panel.setVisible(True)
@@ -5436,7 +5894,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_settings_ai_test.setVisible(True)
         self.btn_settings_ai_test.setEnabled(True)
         self.btn_settings_ai_test.setToolTip(
-            "仅校验本地 Provider、模型和 API Key 配置；远端连接将在首次使用时确认。"
+            "仅校验本地 AI 服务、模型和 API Key 配置；远端连接将在首次使用时确认。"
         )
         self.btn_settings_ai_test.setProperty("variant", "primary")
         self.settings_ai_more.setVisible(True)
@@ -5533,7 +5991,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 QMessageBox.information(
                     self,
                     "AI 保持未启用",
-                    "未检测到该 Provider 的 API Key（环境变量或 Windows 凭据管理器）。"
+                    "未检测到该 AI 服务的 API Key（环境变量或 Windows 凭据管理器）。"
                     "请先配置 API Key，再启用 AI。",
                 )
             else:
@@ -5556,7 +6014,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         current = self._current_settings_ai_profile() or {}
         provider = str(current.get("provider") or "").strip()
         if not provider:
-            QMessageBox.warning(self, "未选择 Provider", "请先选择 AI Provider。")
+            QMessageBox.warning(self, "未选择 AI 服务", "请先选择 AI 服务。")
             return
         profile_id = str(current.get("profile_id") or getattr(self, "_settings_ai_current_profile_id", "") or f"desktop-{provider}")
         dialog = ApiKeyDialog(provider, self, has_existing_key=has_ai_api_key(provider, profile_id=profile_id))
@@ -5587,10 +6045,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         model = str(current.get("model") or "").strip()
         profile_id = str(current.get("profile_id") or getattr(self, "_settings_ai_current_profile_id", "") or f"desktop-{provider}")
         if not provider or not model:
-            QMessageBox.warning(self, "AI 配置不完整", "请先通过“编辑配置”补全 Provider 和模型。")
+            QMessageBox.warning(self, "AI 配置不完整", "请先通过“编辑配置”补全 AI 服务和模型。")
             return
         if not has_ai_api_key(provider, profile_id=profile_id):
-            self.lbl_settings_ai_failure_status.setText("失败状态：未检测到可用 API Key，无法进行本地连通性预检。")
+            self.lbl_settings_ai_failure_status.setText("失败状态：未检测到可用 API Key，无法进行本地连通性预检")
             return
         self.lbl_settings_ai_validation_status.setText("已验证本地配置；远端连接将在首次使用时确认")
         self.lbl_settings_ai_failure_status.setText(
@@ -5702,11 +6160,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         left_card = SectionCard("下一步", hint="优先处理新导入和待审核发票。")
         lc_layout = left_card.body_layout
-        self.lbl_overview_recent_imports = QLabel("继续审核待处理发票。")
+        self.lbl_overview_recent_imports = QLabel("继续审核待处理发票")
         self.lbl_overview_recent_imports.setStyleSheet("color: #667085; font-size: 12px;")
         self.lbl_overview_recent_imports.setWordWrap(True)
         lc_layout.addWidget(self.lbl_overview_recent_imports)
-        self.lbl_overview_next_actions = QLabel("系统会保留当前进度，并在处理完成后自动进入下一张。")
+        self.lbl_overview_next_actions = QLabel("系统会保留当前进度，并在处理完成后自动进入下一张")
         self.lbl_overview_next_actions.setStyleSheet("color: #475467; font-size: 12px; line-height: 1.5;")
         self.lbl_overview_next_actions.setWordWrap(True)
         lc_layout.addWidget(self.lbl_overview_next_actions)
@@ -5720,19 +6178,70 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         right_card = SectionCard("关注项", hint="只显示会阻塞审核或导出的事项。")
         rc_layout = right_card.body_layout
-        self.lbl_overview_health = QLabel("当前无法读取审核队列统计，导入后会自动刷新。")
+        self.lbl_overview_health = QLabel("当前无法读取审核队列统计，导入后会自动刷新")
         self.lbl_overview_health.setStyleSheet("color: #4B5563; font-size: 12px; line-height: 1.5;")
         self.lbl_overview_health.setWordWrap(True)
         rc_layout.addWidget(self.lbl_overview_health)
-        self.lbl_overview_export_hint = QLabel("若今天已有报销组且检查通过，可直接去“报销组与导出”打包。")
+        self.lbl_overview_export_hint = QLabel("若今天已有报销组且检查通过，可直接去“报销组与导出”打包")
         self.lbl_overview_export_hint.setStyleSheet("color: #667085; font-size: 12px;")
         self.lbl_overview_export_hint.setWordWrap(True)
         rc_layout.addWidget(self.lbl_overview_export_hint)
 
         body_layout.addWidget(left_card, 3)
         body_layout.addWidget(right_card, 2)
+
+        self.overview_reimbursement_card = SectionCard(
+            "待报销",
+            hint="已通过、未归入有效报销组且尚未核销的发票；导出或核销后会移出并保留历史。",
+        )
+        pending_top = QHBoxLayout()
+        pending_top.setContentsMargins(0, 0, 0, 0)
+        pending_top.setSpacing(8)
+        self.lbl_overview_pending_reimbursement = QLabel("待报销 0 张 · ¥0.00")
+        self.lbl_overview_pending_reimbursement.setProperty("class", "SectionTitle")
+        self.lbl_overview_pending_reimbursement.setAccessibleName("待报销发票汇总")
+        self.lbl_overview_pending_reimbursement.setWordWrap(True)
+        pending_top.addWidget(self.lbl_overview_pending_reimbursement)
+        pending_top.addStretch(1)
+        self.btn_overview_pending_months = QToolButton()
+        self.btn_overview_pending_months.setText("月份分布")
+        self.btn_overview_pending_months.setCheckable(True)
+        self.btn_overview_pending_months.setArrowType(Qt.RightArrow)
+        self.btn_overview_pending_months.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_overview_pending_months.setProperty("class", "Disclosure")
+        self.btn_overview_pending_months.setAccessibleName("展开待报销月份分布")
+        self.btn_overview_pending_months.toggled.connect(self._toggle_pending_months)
+        pending_top.addWidget(self.btn_overview_pending_months)
+        self.btn_hci_create_period_claim = make_button("新建本期报销", variant="primary")
+        self.btn_hci_create_period_claim.setToolTip("新建报销组并自动带入全部待报销发票")
+        self.btn_hci_create_period_claim.clicked.connect(
+            lambda _checked=False: self._create_period_reimbursement_claim()
+        )
+        pending_top.addWidget(self.btn_hci_create_period_claim)
+        self.overview_reimbursement_card.body_layout.addLayout(pending_top)
+
+        self.lbl_overview_pending_months = QLabel("")
+        self.lbl_overview_pending_months.setWordWrap(True)
+        self.lbl_overview_pending_months.setStyleSheet("color: #667085; font-size: 12px;")
+        self.lbl_overview_pending_months.setVisible(False)
+        self.overview_reimbursement_card.body_layout.addWidget(self.lbl_overview_pending_months)
+
+        self.lbl_overview_reimbursed_title = QLabel("已报销历史")
+        self.lbl_overview_reimbursed_title.setProperty("class", "SectionHint")
+        self.overview_reimbursement_card.body_layout.addWidget(self.lbl_overview_reimbursed_title)
+        self.lbl_overview_reimbursed_history = QLabel("暂无已报销记录")
+        self.lbl_overview_reimbursed_history.setWordWrap(True)
+        self.lbl_overview_reimbursed_history.setStyleSheet("color: #667085; font-size: 12px;")
+        self.overview_reimbursement_card.body_layout.addWidget(self.lbl_overview_reimbursed_history)
+
+        self.overview_body_content = QWidget()
+        overview_body_layout = QVBoxLayout(self.overview_body_content)
+        overview_body_layout.setContentsMargins(0, 0, 0, 0)
+        overview_body_layout.setSpacing(SECTION_GAP)
+        overview_body_layout.addWidget(body_frame)
+        overview_body_layout.addWidget(self.overview_reimbursement_card)
         self.overview_state_stack = PageStateStack()
-        self.overview_state_stack.set_content(body_frame)
+        self.overview_state_stack.set_content(self.overview_body_content)
         layout.addWidget(self.overview_state_stack, 0)
         self.overview_activity_card = SectionCard("今日动态", hint="保留最近导入、审核和导出活动，方便确认刚刚发生了什么。")
         self.overview_timeline = ActivityTimeline()
@@ -5824,7 +6333,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.lbl_import_rule_failure = self.import_rules_detail.add_row("失败处理", "失败记录汇总到最近结果，可直接查看失败明细")
         # Scan rules are reference material; keep them one click away instead of
         # permanently occupying the action area.
-        self.btn_import_rules_toggle = make_button("查看扫描规则", variant="ghost")
+        self.btn_import_rules_toggle = QToolButton()
+        self.btn_import_rules_toggle.setText("扫描规则")
+        self.btn_import_rules_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_import_rules_toggle.setArrowType(Qt.RightArrow)
+        self.btn_import_rules_toggle.setProperty("class", "Disclosure")
+        self.btn_import_rules_toggle.setAccessibleName("展开扫描规则")
         self.btn_import_rules_toggle.setCheckable(True)
         self.btn_import_rules_toggle.toggled.connect(self._toggle_import_rules)
         self.import_mail_accounts_card.body_layout.addWidget(
@@ -5875,6 +6389,43 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         )
         self.import_mail_accounts_card.body_layout.addWidget(self.import_mail_command_bar)
         self.import_mail_accounts_card.body_layout.addWidget(self.lbl_import_scan_status)
+
+        self.import_pending_issues_panel = QFrame()
+        self.import_pending_issues_panel.setObjectName("ImportPendingIssuesPanel")
+        self.import_pending_issues_panel.setProperty("surfaceRole", "content")
+        pending_panel_layout = QVBoxLayout(self.import_pending_issues_panel)
+        pending_panel_layout.setContentsMargins(8, 6, 8, 6)
+        pending_panel_layout.setSpacing(4)
+        self.lbl_import_pending_title = QLabel("待处理 0 项")
+        self.lbl_import_pending_title.setProperty("class", "SectionTitle")
+        self.lbl_import_pending_title.setWordWrap(True)
+        pending_panel_layout.addWidget(self.lbl_import_pending_title)
+        self.lbl_import_pending_summary = QLabel("")
+        self.lbl_import_pending_summary.setProperty("class", "SectionHint")
+        self.lbl_import_pending_summary.setWordWrap(True)
+        pending_panel_layout.addWidget(self.lbl_import_pending_summary)
+        self.import_pending_groups_host = QWidget(self.import_pending_issues_panel)
+        self.import_pending_groups_layout = QVBoxLayout(self.import_pending_groups_host)
+        self.import_pending_groups_layout.setContentsMargins(0, 0, 0, 0)
+        self.import_pending_groups_layout.setSpacing(6)
+        pending_panel_layout.addWidget(self.import_pending_groups_host)
+        pending_action_row = QHBoxLayout()
+        pending_action_row.setContentsMargins(0, 0, 0, 0)
+        pending_action_row.setSpacing(8)
+        self.btn_import_retry_pending = make_button("一键重试失败项", variant="secondary")
+        self.btn_import_retry_pending.clicked.connect(
+            lambda _checked=False: self._retry_pending_failures()
+        )
+        self.btn_import_reauth_pending = make_button("补授权码", variant="secondary")
+        self.btn_import_reauth_pending.clicked.connect(
+            lambda _checked=False: self._open_reauth_from_pending()
+        )
+        pending_action_row.addWidget(self.btn_import_retry_pending)
+        pending_action_row.addWidget(self.btn_import_reauth_pending)
+        pending_action_row.addStretch(1)
+        pending_panel_layout.addLayout(pending_action_row)
+        self.import_pending_issues_panel.setVisible(False)
+        self.import_mail_accounts_card.body_layout.addWidget(self.import_pending_issues_panel)
 
         self.import_local_task_card = SectionCard("本地导入")
         self.import_local_task_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
@@ -6084,17 +6635,25 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         )
         self.export_empty_state.setVisible(False)
         self.export_group_card.body_layout.addWidget(self.export_empty_state)
-        self.btn_export_choose_invoices = make_button("去选择发票", variant="secondary")
+        self.btn_export_choose_invoices = make_button(
+            "选择发票",
+            variant="secondary",
+            tooltip="在审核页选择要加入本报销组的发票",
+        )
         self.btn_export_choose_invoices.clicked.connect(self._choose_claim_invoices)
         self.export_group_card.body_layout.addWidget(self.btn_export_choose_invoices)
-        self.btn_mark_claim_reimbursed = make_button("标记本次导出已报销", variant="secondary")
+        self.btn_mark_claim_reimbursed = make_button(
+            "标记已报销",
+            variant="secondary",
+            tooltip="收到报销款后，将本次导出标记为已报销",
+        )
         self.btn_mark_claim_reimbursed.setEnabled(False)
         self.btn_mark_claim_reimbursed.clicked.connect(self._mark_selected_claim_reimbursed)
         self.export_group_card.body_layout.addWidget(self.btn_mark_claim_reimbursed)
         self.export_group_list = EntityList()
         self.export_group_list.currentRowChanged.connect(self._sync_export_claim_selection)
         self.export_group_card.body_layout.addWidget(self.export_group_list, 1)
-        self.lbl_export_scope_hint = QLabel("默认导出已通过发票；待审核发票可在导出时按提示决定是否一并打包。")
+        self.lbl_export_scope_hint = QLabel("默认导出已通过发票；待审核发票可在导出时按提示决定是否一并打包")
         self.lbl_export_scope_hint.setWordWrap(True)
         self.lbl_export_scope_hint.setStyleSheet("color: #667085; font-size: 12px;")
         self.export_group_card.body_layout.addWidget(self.lbl_export_scope_hint)
@@ -6106,7 +6665,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.export_invoice_list.setProperty("listRole", "invoices")
         self.export_invoice_list.itemActivated.connect(self._open_export_invoice)
         self.export_invoices_card.body_layout.addWidget(self.export_invoice_list, 1)
-        self.lbl_export_invoice_meta = QLabel("当前未选择报销组。")
+        self.lbl_export_invoice_meta = QLabel("当前未选择报销组")
         self.lbl_export_invoice_meta.setWordWrap(True)
         self.lbl_export_invoice_meta.setStyleSheet("color: #667085; font-size: 12px;")
         self.export_invoices_card.body_layout.addWidget(self.lbl_export_invoice_meta)
@@ -6151,9 +6710,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_export_passed_checks = QToolButton()
         self.btn_export_passed_checks.setObjectName("ExportPassedChecks")
         self.btn_export_passed_checks.setCheckable(True)
-        self.btn_export_passed_checks.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.btn_export_passed_checks.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_export_passed_checks.setArrowType(Qt.RightArrow)
         self.btn_export_passed_checks.setAccessibleName("展开已通过的完整性检查")
-        self.btn_export_passed_checks.setMinimumHeight(28)
         self.btn_export_passed_checks.toggled.connect(self._sync_export_check_visibility)
         self.export_integrity_card.body_layout.addWidget(self.btn_export_passed_checks)
         self.export_integrity_card.body_layout.addWidget(self.export_check_missing_attach)
@@ -6169,11 +6728,15 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.lbl_export_blockers = QLabel("")  # hidden; updates via _sync_export_claim_selection
         self.lbl_export_blockers.setVisible(False)
 
-        self.lbl_export_action_hint = QLabel("未选报销组或检查未通过时，导出会保持禁用。")
+        self.lbl_export_action_hint = QLabel("未选报销组或检查未通过时，导出会保持禁用")
         self.lbl_export_action_hint.setWordWrap(True)
         self.lbl_export_action_hint.setObjectName("ExportScopeFeedback")
         self.export_integrity_card.body_layout.addWidget(self.lbl_export_action_hint)
-        self.btn_export_business_issues = make_button("处理财税或重复问题", variant="secondary")
+        self.btn_export_business_issues = make_button(
+            "处理问题",
+            variant="secondary",
+            tooltip="在审核页查看财税或重复问题记录",
+        )
         self.btn_export_business_issues.clicked.connect(lambda: self._open_export_issue("business"))
         self.btn_export_business_issues.hide()
         self.export_integrity_card.body_layout.addWidget(self.btn_export_business_issues)
@@ -6186,6 +6749,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.export_progress_bar.setAccessibleName("报销包导出进度")
         self.export_progress_bar.hide()
         self.export_integrity_card.body_layout.addWidget(self.export_progress_bar)
+        # Keep checklist rows compact at the top when this card shares the row
+        # height of the taller group/invoice cards.
+        self.export_integrity_card.body_layout.addStretch(1)
         shell.addWidget(self.export_integrity_card, 0)
 
         layout.addLayout(shell, 0)
@@ -6255,7 +6821,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             secondary_actions=[
                 make_button("打开数据目录", variant="secondary"),
                 make_button("打开日志目录", variant="secondary"),
-                make_button("复制诊断摘要", variant="secondary"),
+                make_button("复制诊断信息", variant="secondary"),
             ]
         )
         runtime_actions.secondary_actions[0].clicked.connect(lambda: self._open_local_path(RUNTIME_DIR))
@@ -6268,8 +6834,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         # Container widget (not a bare layout): the settings baseline
         # migration rebuilds this page into a StructuredSettingsSurface and
-        # only carries collected action widgets into its footer, so the
-        # theme row must be a collectable widget to survive migration.
+        # extracts this combo into the field grid (not the action footer).
         theme_widget = QWidget(privacy_tab)
         theme_widget.setObjectName("SettingsThemeRow")
         theme_row = QHBoxLayout(theme_widget)
@@ -6278,6 +6843,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         theme_label = QLabel("外观", theme_widget)
         theme_label.setProperty("class", "DetailFieldKey")
         self.combo_settings_theme = QComboBox(theme_widget)
+        # Two short options only: keep the picker compact instead of letting
+        # the settings form stretch it across the full field width.
+        self.combo_settings_theme.setFixedWidth(140)
+        self.combo_settings_theme.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.combo_settings_theme.setAccessibleName("外观主题")
         self.combo_settings_theme.addItem("浅色", False)
         self.combo_settings_theme.addItem("深色", True)
@@ -6302,7 +6871,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_restore_complete_backup.clicked.connect(lambda: self._start_complete_backup("restore"))
         complete_actions = CommandBar()
         complete_actions.set_actions(primary_action=self.btn_create_complete_backup, secondary_actions=[self.btn_restore_complete_backup])
-        complete_hint = QLabel("完整备份包含数据库、全部关联原件和证明材料，可用于换机恢复；不包含邮箱或AI凭据。")
+        complete_hint = QLabel("完整备份包含数据库、全部关联原件和证明材料，可用于换机恢复；不包含邮箱或AI凭据")
         complete_hint.setWordWrap(True)
         data_tab.layout().addWidget(complete_hint)
         data_tab.layout().addWidget(complete_actions)
@@ -6345,7 +6914,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         about_tab = build_info_page("关于", "本地优先的个人报销工作台。", "lbl_settings_about")
         about_actions = CommandBar()
-        about_actions.set_actions(secondary_actions=[make_button("复制诊断摘要", variant="secondary")])
+        about_actions.set_actions(
+            secondary_actions=[make_button("复制诊断信息", variant="secondary")]
+        )
         about_actions.secondary_actions[0].clicked.connect(self._copy_diagnostic_info)
         about_tab.layout().addWidget(about_actions)
 
@@ -6511,14 +7082,14 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         add_detail_section("连接与授权", [("IMAP", self.lbl_detail_server), ("端口与安全", self.lbl_detail_port_security), ("授权状态", self.lbl_detail_credential_status)])
         add_detail_section("扫描规则", [("文件夹", self.lbl_detail_scan_folder), ("时间范围", self.lbl_detail_scan_range), ("附件类型", self.lbl_detail_attachment_types)])
         # Status labels: value-only, no repeated field-name prefix
-        self.lbl_settings_mailbox_test_status = QLabel("尚未执行。")
+        self.lbl_settings_mailbox_test_status = QLabel("尚未执行")
         self.lbl_settings_mailbox_test_status.setTextFormat(Qt.PlainText)
         self.lbl_settings_mailbox_test_status.setWordWrap(True)
         self.lbl_settings_mailbox_test_status.setStyleSheet("color: #667085; font-size: 12px;")
-        self.lbl_settings_mailbox_scan_result = QLabel("暂无记录。")
+        self.lbl_settings_mailbox_scan_result = QLabel("暂无记录")
         self.lbl_settings_mailbox_scan_result.setWordWrap(True)
         self.lbl_settings_mailbox_scan_result.setStyleSheet("color: #667085; font-size: 12px;")
-        self.lbl_settings_mailbox_empty = QLabel("尚未配置任何邮箱账号。")
+        self.lbl_settings_mailbox_empty = QLabel("尚未配置任何邮箱账号")
         self.lbl_settings_mailbox_empty.setStyleSheet("color: #667085; font-size: 12px;")
         self.settings_mailbox_empty_state = EmptyStateCard(
             "还没有邮箱账号",
@@ -6550,9 +7121,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         ai_editor_layout.setSpacing(8)
         self.settings_ai_detail_panel = ReadOnlyDetailPanel(
             "AI 配置详情",
-            hint="默认只读展示 Provider、模型、Key 健康和会话状态；编辑配置统一进入单任务弹窗。",
+            hint="默认只读展示 AI 服务、模型、Key 健康和会话状态；编辑配置统一进入单任务弹窗。",
         )
-        self.lbl_settings_ai_provider = self.settings_ai_detail_panel.add_row("Provider", "—")
+        self.lbl_settings_ai_provider = self.settings_ai_detail_panel.add_row("AI 服务", "—")
         self.lbl_settings_ai_model = self.settings_ai_detail_panel.add_row("模型", "—")
         self.lbl_settings_ai_enabled = self.settings_ai_detail_panel.add_row("启用状态", "未启用")
         self.lbl_settings_ai_session_state = self.settings_ai_detail_panel.add_row("会话状态", "无可用会话")
@@ -6575,7 +7146,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_settings_ai_configure_key = make_button("更新 Key", variant="secondary")
         self.btn_settings_ai_configure_key.clicked.connect(self._configure_settings_ai_key)
         self.btn_settings_ai_test = make_button("校验配置", variant="secondary")
-        self.btn_settings_ai_test.setToolTip("仅校验本地 Provider、模型和 API Key 配置；远端连接将在首次使用时确认。")
+        self.btn_settings_ai_test.setToolTip("仅校验本地 AI 服务、模型和 API Key 配置；远端连接将在首次使用时确认。")
         self.btn_settings_ai_test.clicked.connect(self._validate_settings_ai_configuration)
         self.btn_settings_ai_clear_key = make_button("清除 Key", variant="secondary")
         self.btn_settings_ai_clear_key.setParent(ai_editor)
@@ -6600,7 +7171,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         ai_btn_row.addWidget(self.settings_ai_more)
         ai_btn_row.addStretch(1)
         ai_editor_layout.addLayout(ai_btn_row)
-        self.lbl_settings_ai_failure_status = QLabel("失败状态：暂无异常。")
+        self.lbl_settings_ai_failure_status = QLabel("失败状态：暂无异常")
         self.lbl_settings_ai_failure_status.setWordWrap(True)
         self.lbl_settings_ai_failure_status.setStyleSheet("color: #667085; font-size: 12px;")
         self.settings_ai_empty_state = EmptyStateCard(
@@ -6717,6 +7288,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self._refresh_settings_page()
         return page
 
+    def _ledger_secondary_qcolor(self) -> QColor:
+        """Resolve the invoice-number foreground for the currently active theme."""
+        from .dark_mode import dark_active, dark_stylesheet
+
+        secondary = DESIGN_V1_COLORS["muted"]
+        return QColor(dark_stylesheet(secondary) if dark_active() else secondary)
+
     def _set_app_theme_from_settings(self, dark: bool) -> None:
         """Apply the 外观 setting immediately and persist it for next launch."""
         from .dark_mode import set_app_theme
@@ -6726,6 +7304,16 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         settings = workbench_settings()
         settings.setValue("theme/dark", bool(dark))
         sync_workbench_settings(settings)
+        # Invoice numbers carry an explicit foreground brush; refresh those
+        # brushes so the visible table follows the runtime theme switch.
+        self._ledger_secondary_color = self._ledger_secondary_qcolor()
+        table = getattr(self, "table", None)
+        if table is not None:
+            for row in range(table.rowCount()):
+                item = table.item(row, 5)
+                if item is not None and item.text():
+                    item.setForeground(self._ledger_secondary_color)
+            table.viewport().update()
 
     def _set_settings_mode(self, mode: str) -> None:
         if not hasattr(self, "settings_mode_stack"):
@@ -6846,8 +7434,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         passed_count = sum(results.values())
         expanded = button.isChecked()
         button.setVisible(passed_count > 0)
-        button.setText(f"{'收起' if expanded else '展开'}已通过的检查（{passed_count} 项）")
-        button.setAccessibleName(button.text())
+        button.setText(f"已通过的检查（{passed_count} 项）")
+        button.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        button.setAccessibleName(
+            f"{'收起' if expanded else '展开'}已通过的检查（{passed_count} 项）"
+        )
         for row in (self.export_check_missing_attach, self.export_check_missing_amount,
                     self.export_check_invalid_amount, self.export_check_missing_extra,
                     self.export_check_unavailable_extra):
@@ -6898,10 +7489,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 self.export_check_unavailable_extra.set_value("—", None)
                 self.export_check_dir.set_value("—", None)
             if hasattr(self, "lbl_export_action_hint"):
-                self.lbl_export_action_hint.setText("先选左侧报销组，再确认组内发票和完整性检查。")
+                self.lbl_export_action_hint.setText("先选左侧报销组，再确认组内发票和完整性检查")
             if hasattr(self, "export_invoice_list"):
                 self.export_invoice_list.clear()
-                self.lbl_export_invoice_meta.setText("当前未选择报销组。")
+                self.lbl_export_invoice_meta.setText("当前未选择报销组")
             self.btn_run_export_page.setEnabled(False)
             if hasattr(self, "btn_mark_claim_reimbursed"):
                 self.btn_mark_claim_reimbursed.setEnabled(False)
@@ -7082,9 +7673,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 "无" if unavailable_extra == 0 else f"{unavailable_extra} 张",
                 ok=unavailable_extra == 0,
             )
-            self.export_check_dir.set_value(
-                str(export_dir) if dir_ok else "未设置", ok=dir_ok
-            )
+            if dir_ok:
+                self.export_check_dir.set_value("已设置（导出时验证）", state="muted")
+                self.export_check_dir.lbl_value.setToolTip(str(export_dir))
+            else:
+                self.export_check_dir.set_value("未设置", state="warning")
+                self.export_check_dir.lbl_value.setToolTip("")
             self._export_check_results = {
                 self.export_check_missing_attach: missing_attach == 0,
                 self.export_check_missing_amount: missing_amount == 0,
@@ -7107,7 +7701,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                         "已通过发票可导出；若包含待处理发票，将按所选范围再次检查材料。"
                     )
                 else:
-                    self.lbl_export_action_hint.setText("已通过发票可导出；仅打包当前选择范围内的发票。")
+                    self.lbl_export_action_hint.setText("已通过发票可导出；仅打包当前选择范围内的发票")
             else:
                 self.lbl_export_action_hint.setText(
                     "阻塞：" + "；".join(blockers) if blockers else "请先设置导出目录。"
@@ -7128,7 +7722,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_edit_claim_reason.setEnabled(claim_status == "draft")
         self.btn_export_choose_invoices.setEnabled(claim_status == "draft")
         if claim_status == "reimbursed":
-            self.lbl_export_action_hint.setText("该报销组已完成核销，组内记录保持锁定。")
+            self.lbl_export_action_hint.setText("该报销组已完成核销，组内记录保持锁定")
         elif claim_status == "exported":
             self.lbl_export_action_hint.setText(
                 "最新导出包含已确认重复票据，已暂停核销；请先核对原件与复核结论。" if duplicate_in_export else
@@ -7174,6 +7768,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.statusBar().showMessage("报销组已标记为已报销。", 5000)
         self._load_claims()
         self._load_invoices()
+        self._refresh_overview_page()
         self._refresh_export_page()
 
     def _switch_main_page(self, page_key: str, sub_tab: int = 0, *, preserve_review_scope: bool = False) -> None:
@@ -7343,7 +7938,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         txt = QTextEdit()
         txt.setReadOnly(True)
         txt.setFont(QFont("Consolas", 9))
-        txt.setText(getattr(self.txt_log, "toPlainText", lambda: "日志就绪")() if hasattr(self, "txt_log") else "运行日志加载就绪。")
+        txt.setText(getattr(self.txt_log, "toPlainText", lambda: "日志就绪")() if hasattr(self, "txt_log") else "运行日志加载就绪")
         layout.addWidget(txt)
         buttons = QDialogButtonBox(QDialogButtonBox.Close, parent=dialog)
         buttons.rejected.connect(dialog.reject)
@@ -8357,7 +8952,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     elif col == 4 and seller:
                         item.setToolTip(seller)
                     elif col == 5 and inv_num:
-                        item.setForeground(self._ledger_secondary_color)
+                        item.setForeground(self._ledger_secondary_qcolor())
                         item.setToolTip(inv_num)
                     elif col == 6:
                         item.setToolTip(
@@ -8403,10 +8998,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 self._apply_review_empty_chrome(empty_db=False, no_matches=total_in_db is not None)
                 if total_in_db is None:
                     self.lbl_empty_title.setText("暂时无法读取发票记录")
-                    self.lbl_guide.setText("数据库查询失败，请重试；此状态不表示数据为空。")
+                    self.lbl_guide.setText("数据库查询失败，请重试；此状态不表示数据为空")
                 else:
                     self.lbl_empty_title.setText("没有匹配的发票")
-                    self.lbl_guide.setText("请清空搜索词或重置筛选条件。")
+                    self.lbl_guide.setText("请清空搜索词或重置筛选条件")
                 self.lbl_guide.setStyleSheet("color: #6B7280; line-height: 1.5; border: none; padding: 0px; background-color: transparent;")
                 self.lbl_guide.setVisible(True)
                 self.empty_onboarding_widget.setVisible(False)
@@ -8534,6 +9129,17 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if hasattr(self, "combo_export_claims"):
             self._refresh_export_page()
 
+    def _fit_review_claim_target_width(self) -> None:
+        """Size the review target combo to show the selected claim name fully."""
+        target = getattr(self, "review_claim_target", None)
+        if target is None:
+            return
+        text = target.currentText().strip()
+        width = 140
+        if text:
+            width = target.fontMetrics().horizontalAdvance(text) + 52
+        target.setMinimumWidth(max(140, min(260, width)))
+
     def _update_claim_total(self):
         if not hasattr(self, "lbl_claim_total"):
             return
@@ -8541,6 +9147,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if hasattr(self, "review_claim_target"):
             self.review_claim_target.setCurrentIndex(claim_idx)
             self.review_claim_target.setToolTip(f"加入目标：{self.combo_claims.currentText() or '尚未选择'}\nCtrl+G 仅加入当前发票")
+            self._fit_review_claim_target_width()
         if claim_idx < 0:
             self.lbl_claim_total.setText("加入目标：尚未选择")
             if hasattr(self._detail_panel, "lbl_claim_assignment"):
@@ -8899,7 +9506,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self._performance_mark_list("preview_trigger")
             self._show_preview_status(self._preview_empty_message)
             if hasattr(self, "lbl_closing_desc"):
-                self.lbl_closing_desc.setText("已选中多张发票，请使用下方或右键菜单进行批量操作。")
+                self.lbl_closing_desc.setText("已选中多张发票，请使用下方或右键菜单进行批量操作")
 
         self._update_claim_total()
         self._sync_redownload_entry_state()
@@ -10740,6 +11347,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if removed:
             self._load_claims()
             self._load_invoices(preserve_invoice_id=invoice_id)
+            self._refresh_overview_page()
             message = "已撤销本次归组。"
         else:
             message = "关联已变化或报销组已锁定，未撤销。"
@@ -10842,6 +11450,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     self.review_paging.page_size = original_page_size
             else:
                 self._load_invoices()
+            self._refresh_overview_page()
             res = {
                 "linked": linked_count,
                 "assigned": assigned_count,
@@ -10895,6 +11504,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self._load_claims()
             self._select_row_hint = self._capture_selection_row_hint()
             self._load_invoices()
+            self._refresh_overview_page()
 
         except Exception as e:
             _log.error("Failed to unlink invoices from claim: %s", e)
@@ -11070,7 +11680,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if hasattr(self, "export_progress_bar"):
             self.export_progress_bar.show()
         if hasattr(self, "lbl_export_action_hint"):
-            self.lbl_export_action_hint.setText("正在后台生成报销包，界面仍可响应。")
+            self.lbl_export_action_hint.setText("正在后台生成报销包，界面仍可响应")
         self.statusBar().showMessage(f"正在导出报销组【{claim_name}】…")
 
         worker = ClaimExportWorker(
@@ -11151,6 +11761,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         self._load_claims()
         self._load_invoices()
+        self._refresh_overview_page()
 
     def _claim_export_error(self, err_msg: str) -> None:
         if not self._worker_callback_allowed():
@@ -11210,7 +11821,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         trigger_btn = getattr(self, "btn_import_scan_default", getattr(self, "btn_scan_email", None))
         self._scan_email_clicked(selected_keys=[default_key], trigger_btn=trigger_btn)
 
-    def _scan_email_clicked(self, selected_keys: list[str] | None = None, trigger_btn=None):
+    def _scan_email_clicked(
+        self,
+        selected_keys: list[str] | None = None,
+        trigger_btn=None,
+        *,
+        retry_failed: bool = False,
+    ):
         """Trigger background email incremental scanning and download."""
         from ..config import get_email_accounts, load_config_safe
         cfg = load_config_safe()
@@ -11253,6 +11870,22 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         from ..credentials import has_auth_code
         missing = [account for account in accounts if not has_auth_code(account.get("address", ""))]
         if missing:
+            db = getattr(self, "db", None)
+            if db is not None and getattr(db, "is_open", False):
+                for account in missing:
+                    try:
+                        db.record_mailbox_sync(
+                            self._sync_account_key(account),
+                            status="failed",
+                            failure_code="auth_failed",
+                            failure_summary="未配置邮箱授权码安全凭证，请前往设置补充授权码",
+                        )
+                    except Exception:
+                        pass
+                try:
+                    self._refresh_pending_issues_ui()
+                except Exception:
+                    pass
             missing_lines = "\n".join(f"  - {mask_email(account.get('address', ''))}" for account in missing[:8])
             if len(missing) > 8:
                 missing_lines += f"\n  ... +{len(missing) - 8}"
@@ -11283,7 +11916,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self._set_action_busy(active_btn, "扫描中...")
 
         # Spawn asynchronous thread worker
-        self.scan_worker = EmailScanWorker(self.db_path, selected_keys=selected_keys)
+        self.scan_worker = EmailScanWorker(
+            self.db_path,
+            selected_keys=selected_keys,
+            retry_failed=retry_failed,
+        )
         self.scan_worker._trigger_btn = active_btn
         self.scan_worker.log.connect(self._scan_log_received)
         self.scan_worker.stage.connect(self._scan_stage_updated)
@@ -11468,6 +12105,18 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self._load_invoices,
             surface="review",
         )
+        try:
+            selected_keys = getattr(getattr(self, "scan_worker", None), "selected_keys", None)
+            if selected_keys:
+                self._sync_reminder_dismissed.difference_update(
+                    str(key) for key in selected_keys if key
+                )
+            else:
+                self._sync_reminder_dismissed.clear()
+        except Exception:
+            pass
+        self._refresh_overview_page()
+        self._refresh_imports_page()
         if performance_trace is not None:
             performance_trace.mark("T3_db_list_refresh_complete")
             surface = self._performance_current_surface()
@@ -12007,16 +12656,18 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
 
     def _v5_show_failed_details_dialog(self):
-        from PySide6.QtWidgets import QMessageBox
-        QMessageBox.information(
+        from .pending_issues import PendingIssuesDialog
+        dialog = PendingIssuesDialog(
             self,
-            "失败明细记录",
-            "【历史抓取与解析错误明细】\n"
-            "1. 无匹配发票附件: 2 封垃圾邮件 (系统已跳过)\n"
-            "2. 密码保护加密 PDF: 0 封\n"
-            "3. 无法解析的破损格式: 0 封\n"
-            "所有正常增量发票均已解析成功并存入数据库！"
+            self._pending_failure_groups(),
+            account_names=self._pending_failure_account_names(),
+            retry_callback=self._retry_pending_failures,
+            reauth_callback=self._open_reauth_from_pending,
         )
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def _scan_email_finished_legacy(self, res: dict):
         self._clear_action_busy(self.btn_scan_email, "同步")

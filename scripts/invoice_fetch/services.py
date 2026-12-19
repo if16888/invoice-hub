@@ -39,6 +39,7 @@ from .pdf_boundary import extract_pdf_text
 from .link_downloader import LinkDownloader, extract_html_from_message
 from .db import InvoiceDB, is_pending_evidence_invoice
 from .evidence import is_evidence_record
+from .followup_state import classify_sync_failure
 from .excel_export import export_excel
 from .log_privacy import (
     PrivacyLogFilter,
@@ -4343,34 +4344,84 @@ def _scan_mailboxes_with_db(
     scan_new_invoice_ids: list[int] = []
     scan_review_invoice_ids: list[int] = []
     scan_restored_invoice_ids: list[int] = []
+    account_stats: dict[str, dict] = {}
+    account_errors: dict[str, tuple[str, str]] = {}
+
+    def _account_key(account: dict) -> str:
+        return str(account.get("mailbox_key") or account.get("address") or "legacy").strip() or "legacy"
+
+    def _stats_for(account: dict) -> dict:
+        key = _account_key(account)
+        return account_stats.setdefault(key, {
+            "scanned": 0,
+            "new_headers": 0,
+            "classified": 0,
+            "downloaded": 0,
+            "new": 0,
+            "restored": 0,
+            "duplicates": 0,
+            "pending_manual": 0,
+            "failed": 0,
+            "no_candidate_link": 0,
+            "download_failed": 0,
+            "parse_failed": 0,
+            "rule_excluded": 0,
+            "duration_ms": 0.0,
+        })
 
     account_contexts: list[dict] = []
+    unsupported_accounts: list[dict] = []
     for account in accounts:
         address = account.get("address", "")
         provider = account.get("provider", "")
         server = account.get("imap", {}).get("server", "")
         if is_outlook_like_account(provider, address, server):
             emit(f"⚠️ 跳过 Outlook/Microsoft 邮箱：当前版本需要 OAuth2，暂不支持扫描。邮箱：{mask_email(address)}")
+            unsupported_accounts.append({**account})
             continue
 
         try:
             auth_code = get_auth_code(address)
         except SystemExit as exc:
-            raise ValueError(f"未配置邮箱授权码安全凭证: {mask_email(address)}，请前往 [设置] 页面配置。") from exc
+            failure_summary = f"未配置邮箱授权码安全凭证: {mask_email(address)}，请前往 [设置] 页面配置。"
+            try:
+                db.record_mailbox_sync(
+                    _account_key(account),
+                    status="failed",
+                    failure_code="auth_failed",
+                    failure_summary=failure_summary,
+                )
+            except Exception:
+                _log.debug("Unable to persist missing mailbox credential failure", exc_info=True)
+            raise ValueError(failure_summary) from exc
         account_contexts.append({**account, "auth_code": auth_code})
 
+    # Ensure every selected account has an explicit result, even when its
+    # header/download loop is skipped in the current operation mode.
+    for _account in [*account_contexts, *unsupported_accounts]:
+        _stats_for(_account)
 
     if retry_failed:
         for account in account_contexts:
             scan_control.raise_if_cancelled()
-            mailbox_key = account.get("mailbox_key", "legacy")
+            mailbox_key = _account_key(account)
+            failure_rows = db.list_email_download_failures(mailbox_key=mailbox_key)
             failed_invoices = db.get_failed_downloads(mailbox_key=mailbox_key)
-            if failed_invoices:
-                failed_uids = [inv["mail_uid"] for inv in failed_invoices if inv.get("mail_uid")]
-                if failed_uids:
-                    db.reset_emails_download_status(failed_uids, mailbox_key=mailbox_key)
-                    db.delete_invoices_by_uid(failed_uids, mailbox_key=mailbox_key)
-                    emit(f"Reset {len(failed_uids)} failed invoice emails for {mask_email(account.get('address', ''))}")
+            reset_uids = {
+                int(inv["mail_uid"])
+                for inv in failed_invoices
+                if inv.get("mail_uid") is not None
+            }
+            reset_uids.update(
+                int(row["uid"])
+                for row in failure_rows
+                if row.get("uid") is not None
+            )
+            if reset_uids:
+                ordered_uids = sorted(reset_uids)
+                db.reset_emails_download_status(ordered_uids, mailbox_key=mailbox_key)
+                db.delete_invoices_by_uid(ordered_uids, mailbox_key=mailbox_key)
+                emit(f"Reset {len(ordered_uids)} failed invoice emails for {mask_email(account.get('address', ''))}")
             else:
                 emit(f"No failed invoice downloads to retry for {mask_email(account.get('address', ''))}")
 
@@ -4380,7 +4431,9 @@ def _scan_mailboxes_with_db(
     if not download_only:
         for account in account_contexts:
             scan_control.raise_if_cancelled()
-            mailbox_key = account.get("mailbox_key", "legacy")
+            mailbox_key = _account_key(account)
+            stat = _stats_for(account)
+            account_started = time.monotonic()
             email_addr = account.get("address", "")
             folder = account.get("search", {}).get("folder", "INBOX")
 
@@ -4408,6 +4461,7 @@ def _scan_mailboxes_with_db(
                     )
                     scan_control.raise_if_cancelled()
                     scanned_headers += len(headers)
+                    stat["scanned"] += len(headers)
                     inserted_headers = db.bulk_upsert_emails(
                         headers,
                         mailbox_key=mailbox_key,
@@ -4419,6 +4473,7 @@ def _scan_mailboxes_with_db(
                     )
                     scan_control.raise_if_cancelled()
                     new_email_headers += inserted_headers
+                    stat["new_headers"] += inserted_headers
                     emit(
                         f"Scan complete for {mask_email(email_addr)}: "
                         f"{len(headers)} headers, {inserted_headers} new headers"
@@ -4449,12 +4504,21 @@ def _scan_mailboxes_with_db(
             except Exception as exc:
                 stage(email_addr, ScanStage.FAILED, reason="扫描失败", exc=exc)
                 failed_account_keys.add(mailbox_key)
+                summary_text = sanitize_log_message(str(exc))
+                account_errors[mailbox_key] = (
+                    classify_sync_failure(summary_text),
+                    summary_text,
+                )
                 failed_summaries.append(sanitize_log_message(f"scan failed for {mask_email(email_addr)}: {exc}"))
                 emit(sanitize_log_message(f"Scan failed for {mask_email(email_addr)}: {exc}"))
+            finally:
+                stat["duration_ms"] += (time.monotonic() - account_started) * 1000.0
 
     if not scan_only:
         for account in account_contexts:
-            mailbox_key = account.get("mailbox_key", "legacy")
+            mailbox_key = _account_key(account)
+            stat = _stats_for(account)
+            download_started = time.monotonic()
             email_addr = account.get("address", "")
             folder = account.get("search", {}).get("folder", "INBOX")
 
@@ -4476,6 +4540,7 @@ def _scan_mailboxes_with_db(
                 )
                 if not pending_for_account:
                     emit(f"No invoice emails pending download for {mask_email(email_addr)}")
+                    stat["duration_ms"] += (time.monotonic() - download_started) * 1000.0
                     continue
                 emit(f"Downloading {len(pending_for_account)} invoice emails for {mask_email(email_addr)}")
                 with make_fetcher(account, email_addr) as fetcher:
@@ -4495,6 +4560,7 @@ def _scan_mailboxes_with_db(
                             )
                             db.clear_email_download_failure(mailbox_key, row["uid"])
                             rule_excluded += 1
+                            stat["rule_excluded"] += 1
                             emit(
                                 "Rule excluded historical false positive: "
                                 f"{mask_uid(row.get('uid', 0))}"
@@ -4503,6 +4569,7 @@ def _scan_mailboxes_with_db(
                             scan_control.raise_if_cancelled()
                             continue
                         classified_invoice += 1
+                        stat["classified"] += 1
                         try:
                             stage(
                                 email_addr,
@@ -4534,12 +4601,15 @@ def _scan_mailboxes_with_db(
                             if outcome:
                                 db.clear_email_download_failure(mailbox_key, row["uid"])
                                 downloaded_emails += 1
-                                pending_manual += max(
+                                stat["downloaded"] += 1
+                                pending_delta = max(
                                     0,
                                     after_pending_manual - before_pending_manual,
                                 )
                                 if outcome_status == "manual_required" and after_pending_manual <= before_pending_manual:
-                                    pending_manual += 1
+                                    pending_delta += 1
+                                pending_manual += pending_delta
+                                stat["pending_manual"] += pending_delta
                                 if isinstance(outcome, PendingEmailResult):
                                     for nid in outcome.new_invoice_ids:
                                         if nid not in scan_new_invoice_ids:
@@ -4560,10 +4630,14 @@ def _scan_mailboxes_with_db(
                                 )
                                 new_invoice_records += new_delta
                                 restored_deleted += restored_delta
+                                stat["new"] += new_delta
+                                stat["restored"] += restored_delta
                                 if new_delta == 0 and restored_delta == 0:
                                     duplicates += 1
+                                    stat["duplicates"] += 1
                             elif outcome_status == "no_candidate_link":
                                 no_candidate_link += 1
+                                stat["no_candidate_link"] += 1
                                 db.record_email_download_failure(
                                     mailbox_key,
                                     row["uid"],
@@ -4573,9 +4647,12 @@ def _scan_mailboxes_with_db(
                             else:
                                 if outcome_status == "parse_failed":
                                     parse_failed += 1
+                                    stat["parse_failed"] += 1
                                 else:
                                     download_failed += 1
+                                    stat["download_failed"] += 1
                                 failed += 1
+                                stat["failed"] += 1
                                 db.record_email_download_failure(
                                     mailbox_key,
                                     row["uid"],
@@ -4589,7 +4666,9 @@ def _scan_mailboxes_with_db(
                             if isinstance(exc, ScanCancelled):
                                 raise
                             download_failed += 1
+                            stat["download_failed"] += 1
                             failed += 1
+                            stat["failed"] += 1
                             db.record_email_download_failure(
                                 mailbox_key,
                                 row["uid"],
@@ -4600,10 +4679,12 @@ def _scan_mailboxes_with_db(
                             emit(sanitize_log_message(f"Failed to process {mask_uid(row.get('uid', 0))}: {exc}"))
                         handled_pending_uids.add(int(row["uid"]))
                         scan_control.raise_if_cancelled()
+                stat["duration_ms"] += (time.monotonic() - download_started) * 1000.0
             except ScanCancelled as exc:
                 # Cancellation unwinds the whole scan: reap the browser child
                 # processes before the stack is torn down, or the Playwright
                 # driver and Chromium leak for the rest of the GUI session.
+                stat["duration_ms"] += (time.monotonic() - download_started) * 1000.0
                 try:
                     link_dl.close()
                 except Exception:
@@ -4611,8 +4692,13 @@ def _scan_mailboxes_with_db(
                 stage(email_addr, ScanStage.CANCELLED, reason="用户取消扫描", exc=exc)
                 raise
             except Exception as exc:
+                stat["duration_ms"] += (time.monotonic() - download_started) * 1000.0
                 stage(email_addr, ScanStage.FAILED, reason="下载处理失败", exc=exc)
                 failed_account_keys.add(mailbox_key)
+                account_errors[mailbox_key] = (
+                    classify_sync_failure(str(exc)),
+                    sanitize_log_message(str(exc)),
+                )
                 unfinished_rows = [
                     row for row in pending_for_account
                     if int(row["uid"]) not in handled_pending_uids
@@ -4620,8 +4706,11 @@ def _scan_mailboxes_with_db(
                 pending_count = len(unfinished_rows)
                 if pending_count:
                     classified_invoice += pending_count
+                    stat["classified"] += pending_count
                     download_failed += pending_count
+                    stat["download_failed"] += pending_count
                     failed += pending_count
+                    stat["failed"] += pending_count
                     error_summary = sanitize_log_message(str(exc))
                     for row in unfinished_rows:
                         db.record_email_download_failure(
@@ -4655,6 +4744,69 @@ def _scan_mailboxes_with_db(
     link_dl.close()
     accounts_failed = len(failed_account_keys)
     accounts_success = max(0, accounts_total - accounts_failed)
+    synced_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    unsupported_keys = {_account_key(account) for account in unsupported_accounts}
+    account_results: list[dict] = []
+    seen_account_keys: set[str] = set()
+    for account in accounts:
+        account_key = _account_key(account)
+        if account_key in seen_account_keys:
+            continue
+        seen_account_keys.add(account_key)
+        stat = _stats_for(account)
+        if account_key in unsupported_keys:
+            status = "unsupported"
+            failure_code = "oauth_required"
+            failure_summary = "Outlook/Microsoft 邮箱需要 OAuth2，当前版本暂不支持扫描"
+        elif account_key in account_errors:
+            status = "failed"
+            failure_code, failure_summary = account_errors[account_key]
+        elif stat["no_candidate_link"] or stat["download_failed"] or stat["parse_failed"]:
+            status = "partial"
+            failure_code = "partial_failed"
+            failure_summary = (
+                f"{stat['no_candidate_link'] + stat['download_failed'] + stat['parse_failed']}"
+                " 项邮件下载或解析未完成"
+            )
+        else:
+            status = "success"
+            failure_code = ""
+            failure_summary = ""
+        issue_count = (
+            stat["no_candidate_link"] + stat["download_failed"] + stat["parse_failed"]
+        )
+        try:
+            db.record_mailbox_sync(
+                account_key,
+                status=status,
+                synced_at=synced_at,
+                scanned=stat["scanned"],
+                new_count=stat["new"],
+                downloaded=stat["downloaded"],
+                duplicates=stat["duplicates"],
+                failed=issue_count,
+                pending_manual=stat["pending_manual"],
+                failure_code=failure_code,
+                failure_summary=failure_summary,
+                duration_ms=int(round(stat["duration_ms"])),
+            )
+        except Exception:
+            _log.warning("Unable to persist mailbox sync history", exc_info=True)
+        account_results.append({
+            "name": account.get("name", ""),
+            "address": mask_email(account.get("address", "")),
+            "mailbox_key": account.get("mailbox_key", account_key),
+            "status": status,
+            "scanned": int(stat["scanned"]),
+            "new_count": int(stat["new"]),
+            "downloaded": int(stat["downloaded"]),
+            "duplicates": int(stat["duplicates"]),
+            "failed": int(issue_count),
+            "pending_manual": int(stat["pending_manual"]),
+            "failure_code": failure_code,
+            "failure_summary": failure_summary,
+            "duration_ms": int(round(stat["duration_ms"])),
+        })
     new_invoice_ids = tuple(scan_new_invoice_ids)
     review_invoice_ids = tuple(scan_review_invoice_ids)
     restored_invoice_ids = tuple(scan_restored_invoice_ids)
@@ -4693,6 +4845,7 @@ def _scan_mailboxes_with_db(
         "accounts_total": accounts_total,
         "accounts_success": accounts_success,
         "accounts_failed": accounts_failed,
+        "accounts_unsupported": len(unsupported_accounts),
         "accounts": [
             {
                 "name": a.get("name", ""),
@@ -4701,6 +4854,7 @@ def _scan_mailboxes_with_db(
             }
             for a in account_contexts
         ],
+        "account_results": account_results,
     }
 
 def _run_classify(

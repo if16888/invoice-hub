@@ -438,7 +438,7 @@ if _HAS_QT:
             self.setCursor(Qt.PointingHandCursor)
             self.setFocusPolicy(Qt.StrongFocus)
             self.setAccessibleName(title)
-            self.setAccessibleDescription(description)
+            self.setAccessibleDescription(description.removesuffix("。"))
             self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             layout = QVBoxLayout(self)
             layout.setContentsMargins(12, 10, 12, 10)
@@ -455,7 +455,7 @@ if _HAS_QT:
             title_row.addWidget(self.lbl_title)
             title_row.addStretch(1)
             title_row.addWidget(self.lbl_check)
-            self.lbl_description = QLabel(description, self)
+            self.lbl_description = QLabel(description.removesuffix("。"), self)
             self.lbl_description.setProperty("class", "SourceCardDescription")
             self.lbl_description.setWordWrap(True)
             layout.addLayout(title_row)
@@ -600,7 +600,7 @@ if _HAS_QT:
             self.body_layout.setSpacing(8)
             self.lbl_title = QLabel(title, self)
             self.lbl_title.setProperty("class", "SectionTitle")
-            self.lbl_hint = QLabel(hint, self)
+            self.lbl_hint = QLabel(hint.removesuffix("。"), self)
             self.lbl_hint.setProperty("class", "SectionHint")
             self.lbl_hint.setWordWrap(True)
             self.body_layout.addWidget(self.lbl_title)
@@ -615,13 +615,14 @@ if _HAS_QT:
             layout = QVBoxLayout(self)
             layout.setContentsMargins(14, 14, 14, 14)
             layout.setSpacing(8)
-            self.lbl_icon = QLabel("○")
+            self.lbl_icon = QLabel("")
             self.lbl_icon.setObjectName("EmptyStateIcon")
             self.lbl_icon.setAlignment(Qt.AlignCenter)
+            self.lbl_icon.setVisible(False)
             self.lbl_title = QLabel(title)
             self.lbl_title.setObjectName("EmptyStateTitle")
             self.lbl_title.setAlignment(Qt.AlignCenter)
-            self.lbl_description = QLabel(description)
+            self.lbl_description = QLabel(description.removesuffix("。"))
             self.lbl_description.setObjectName("EmptyStateDescription")
             self.lbl_description.setWordWrap(True)
             self.lbl_description.setAlignment(Qt.AlignCenter)
@@ -633,7 +634,7 @@ if _HAS_QT:
 
         def set_content(self, title, description="", icon=None):
             self.lbl_title.setText(title)
-            self.lbl_description.setText(description)
+            self.lbl_description.setText(description.removesuffix("。"))
             self.lbl_description.setVisible(bool(description))
             self.lbl_icon.setText(str(icon) if icon else "")
             self.lbl_icon.setVisible(bool(icon))
@@ -770,11 +771,16 @@ if _HAS_QT:
             self.lbl_title.setVisible(bool(title))
             self._layout.addWidget(self.lbl_title)
 
-            self.lbl_hint = QLabel(hint, self)
+            self.lbl_hint = QLabel(hint.removesuffix("。"), self)
             self.lbl_hint.setProperty("class", "SectionHint")
             self.lbl_hint.setWordWrap(True)
             self.lbl_hint.setVisible(bool(hint))
             self._layout.addWidget(self.lbl_hint)
+
+            # Title rows keep their natural height when cards are aligned to
+            # equal heights; word-wrapped hints still grow as needed.
+            for label in (self.lbl_eyebrow, self.lbl_title):
+                label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
             self.body = QWidget(self)
             self.body_layout = QVBoxLayout(self.body)
@@ -787,7 +793,7 @@ if _HAS_QT:
             self.lbl_title.setVisible(bool(title))
 
         def set_hint(self, hint: str) -> None:
-            self.lbl_hint.setText(hint)
+            self.lbl_hint.setText(hint.removesuffix("。"))
             self.lbl_hint.setVisible(bool(hint))
 
     class AdaptiveStackedWidget(QStackedWidget):
@@ -1213,11 +1219,14 @@ if _HAS_QT:
                 row_layout.addWidget(action_label)
                 layout.addWidget(row)
                 self._rows.append(row)
-            # Visible expand affordance: without it the collapsed panel gave
-            # no hint that eight secondary shortcuts exist at all.
-            self.btn_expand = QPushButton("", self)
+            # Visible expand affordance: a standard chevron disclosure rather
+            # than a sentence-like button label.
+            self.btn_expand = QToolButton(self)
             self.btn_expand.setObjectName("ShortcutExpandButton")
-            self.btn_expand.setMinimumHeight(28)
+            self.btn_expand.setText("全部快捷键")
+            self.btn_expand.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            self.btn_expand.setArrowType(Qt.RightArrow)
+            self.btn_expand.setProperty("class", "Disclosure")
             self.btn_expand.setCursor(Qt.PointingHandCursor)
             self.btn_expand.clicked.connect(
                 lambda: self.set_expanded(not self._expanded)
@@ -1251,7 +1260,8 @@ if _HAS_QT:
                 row.setVisible(index < core_count or self._expanded)
             button = getattr(self, "btn_expand", None)
             if button is not None:
-                button.setText("收起快捷键 ⌃" if self._expanded else "展开全部快捷键 ⌄")
+                button.setArrowType(Qt.DownArrow if self._expanded else Qt.RightArrow)
+                button.setAccessibleName("收起快捷键" if self._expanded else "展开全部快捷键")
 
         def visible_shortcuts(self) -> tuple[str, ...]:
             """Return the tuple of shortcut *key* strings currently visible.

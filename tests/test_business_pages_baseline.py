@@ -105,6 +105,8 @@ class BusinessPagesBaselineTests(unittest.TestCase):
                     "已设置（导出时验证）",
                 )
                 self.assertEqual(window.export_check_dir.lbl_value.toolTip(), str(Path(td)))
+                self.assertFalse(window.export_check_naming.isHidden())
+                self.assertLessEqual(window.export_integrity_card.lbl_title.height(), 30)
                 self.assertTrue(window.btn_run_export_page.isEnabled())
             finally:
                 window.db.close()

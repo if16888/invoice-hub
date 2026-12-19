@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 _log = logging.getLogger(__name__)
 
-LATEST_SCHEMA_VERSION = 15
+LATEST_SCHEMA_VERSION = 16
 
 
 # Index names are part of the latest-schema contract.  SQLite already creates
@@ -25,6 +25,7 @@ LATEST_INDEX_CONTRACT = frozenset(
         "idx_invoices_reimbursement_group",
         "idx_export_run_items_invoice",
         "idx_claim_status_events_claim",
+        "idx_mailbox_sync_history_account",
     }
 )
 
@@ -175,6 +176,23 @@ LATEST_SCHEMA_CONTRACT: dict[str, frozenset[str]] = {
             "next_retry_at",
             "last_error_at",
             "last_error_summary",
+        }
+    ),
+    "mailbox_sync_history": frozenset(
+        {
+            "id",
+            "mailbox_key",
+            "synced_at",
+            "status",
+            "scanned",
+            "new_count",
+            "downloaded",
+            "duplicates",
+            "failed",
+            "pending_manual",
+            "failure_code",
+            "failure_summary",
+            "duration_ms",
         }
     ),
 }
@@ -887,4 +905,38 @@ def check_and_migrate(conn: sqlite3.Connection):
         except Exception:
             cursor.execute("ROLLBACK TO SAVEPOINT reimbursement_state_v15")
             cursor.execute("RELEASE SAVEPOINT reimbursement_state_v15")
+            raise
+
+    # V16: persist per-account sync outcomes so the workbench can explain the
+    # last result and offer one bounded retry/re-authorization path.
+    if version < 16:
+        cursor.execute("SAVEPOINT mailbox_sync_history_v16")
+        try:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS mailbox_sync_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    mailbox_key TEXT NOT NULL,
+                    synced_at TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'success'
+                        CHECK(status IN ('success', 'partial', 'failed', 'unsupported')),
+                    scanned INTEGER NOT NULL DEFAULT 0,
+                    new_count INTEGER NOT NULL DEFAULT 0,
+                    downloaded INTEGER NOT NULL DEFAULT 0,
+                    duplicates INTEGER NOT NULL DEFAULT 0,
+                    failed INTEGER NOT NULL DEFAULT 0,
+                    pending_manual INTEGER NOT NULL DEFAULT 0,
+                    failure_code TEXT NOT NULL DEFAULT '',
+                    failure_summary TEXT NOT NULL DEFAULT '',
+                    duration_ms INTEGER NOT NULL DEFAULT 0
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_mailbox_sync_history_account "
+                "ON mailbox_sync_history(mailbox_key, id DESC)"
+            )
+            cursor.execute("PRAGMA user_version = 16")
+            cursor.execute("RELEASE SAVEPOINT mailbox_sync_history_v16")
+        except Exception:
+            cursor.execute("ROLLBACK TO SAVEPOINT mailbox_sync_history_v16")
+            cursor.execute("RELEASE SAVEPOINT mailbox_sync_history_v16")
             raise

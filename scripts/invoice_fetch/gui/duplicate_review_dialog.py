@@ -11,11 +11,11 @@ class DuplicateReviewDialog(QDialog):
     def __init__(self, db, parent, open_invoice, allowed):
         super().__init__(parent)
         self.db, self.open_invoice, self.allowed = db, open_invoice, allowed
-        self.setWindowTitle('无票号疑似重复复核')
+        self.setWindowTitle('疑似重复复核')
         self.resize(780, 440)
         layout = QVBoxLayout(self)
         hint = ('销售方、费用日期、金额及币种相同，仅表示疑似重复。请查看两张原件后确认。'
-                '确认重复仅作标记；可回到审核页将该票忽略，或在此重置复核结论。')
+                '确认重复仅作标记；可回到审核页将该票忽略，或在此重置复核结论')
         self.filter = QComboBox()
         for label, decision in [('待复核', 'pending'), ('已确认不同票据', 'distinct'), ('已确认重复', 'duplicate')]:
             self.filter.addItem(label, decision)
@@ -72,7 +72,7 @@ class DuplicateReviewDialog(QDialog):
         if self.candidates:
             self.table.selectRow(0)
         else:
-            self.result_label.setText('当前分类没有无票号疑似重复记录。')
+            self.result_label.setText('当前分类没有无票号疑似重复记录')
 
     def _selected(self):
         row = self.table.currentRow()
@@ -88,11 +88,11 @@ class DuplicateReviewDialog(QDialog):
         if not candidate or not self.allowed():
             return
         if not self.db.resolve_duplicate_candidate(candidate['id'], decision):
-            self.result_label.setText('票据已变更，已刷新复核队列，请重新核对。')
+            self.result_label.setText('票据已变更，已刷新复核队列，请重新核对')
             self._reload()
             return
         self._reload()
-        self.result_label.setText('已确认不同票据，保留两张记录。' if decision == 'distinct'
+        self.result_label.setText('已确认不同票据，保留两张记录' if decision == 'distinct'
                                   else '已标记重复；记录和审核状态未改变，导出前请将重复票据忽略。')
 
     def _reset(self):
@@ -100,4 +100,4 @@ class DuplicateReviewDialog(QDialog):
         if candidate and self.allowed():
             if self.db.reset_duplicate_candidate(candidate['id']):
                 self._reload()
-                self.result_label.setText('已重置为待复核，记录与审核状态保持不变。')
+                self.result_label.setText('已重置为待复核，记录与审核状态保持不变')

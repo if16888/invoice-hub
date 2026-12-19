@@ -40,7 +40,7 @@ class ApiKeyDialog(QDialog):
         guidance = QLabel(
             "Key 将安全保存到 Windows 凭据管理器。\n"
             "不会写入 config.json，也不会进入诊断包。"
-            + ("\n输入新 Key 将替换现有凭据。" if has_existing_key else "")
+            + ("\n输入新 Key 将替换现有凭据" if has_existing_key else "")
         )
         guidance.setWordWrap(True)
         guidance.setProperty("class", "SectionHint")
@@ -53,7 +53,7 @@ class ApiKeyDialog(QDialog):
         footer.addStretch(1)
         self.btn_cancel = make_button("取消", variant="secondary")
         self.btn_save = make_button("保存", variant="secondary")
-        self.btn_save_and_test = make_button("保存并校验配置", variant="primary")
+        self.btn_save_and_test = make_button("保存并校验", variant="primary")
         self.btn_cancel.clicked.connect(self.reject)
         self.btn_save.clicked.connect(self._accept_save)
         self.btn_save_and_test.clicked.connect(self._accept_save_and_test)

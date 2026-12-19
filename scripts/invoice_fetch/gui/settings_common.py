@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFormLayout,
     QFrame,
@@ -342,7 +343,7 @@ def _polish_mailbox_title(window) -> None:
     if title is not None:
         title.setObjectName("SettingsSubpageTitle")
 
-    hint = QLabel("管理用于收集和扫描发票的邮箱账号。", mailbox_tab)
+    hint = QLabel("管理用于收集和扫描发票的邮箱账号", mailbox_tab)
     hint.setObjectName("SettingsSubpageHint")
     hint.setWordWrap(True)
     layout.insertWidget(1, hint)
@@ -627,9 +628,16 @@ def _install_empty_state_action(window) -> None:
     empty_state.setProperty("mailboxActionInstalled", True)
     empty_state.setMaximumWidth(520)
     empty_state.setMaximumHeight(190)
-    action = make_button("新增邮箱账号", variant="primary", min_width=132)
-    action.setAccessibleName("新增邮箱账号")
-    action.clicked.connect(add_button.showMenu)
+    action = make_button("添加邮箱账号", variant="primary", min_width=132)
+    action.setAccessibleName("添加邮箱账号")
+
+    def _show_add_menu() -> None:
+        menu = add_button.menu()
+        if menu is None:
+            return
+        menu.popup(action.mapToGlobal(action.rect().bottomLeft()))
+
+    action.clicked.connect(_show_add_menu)
     empty_state.set_action(action)
     window.btn_settings_mailbox_empty_add = action
 
@@ -743,6 +751,10 @@ def _sync_mailbox_empty_state(window) -> None:
         empty_state.setVisible(not has_accounts)
     if surface is not None:
         surface.setVisible(has_accounts)
+    # Empty state owns the single primary action until an account exists.
+    add_action = getattr(window, "btn_settings_mailbox_add", None)
+    if add_action is not None:
+        add_action.setVisible(has_accounts)
 
 
 def _set_status_badge(label: QLabel, text: str) -> None:
@@ -896,7 +908,7 @@ def _header(title: str, hint: str, parent: QWidget) -> QWidget:
     layout.setSpacing(4)
     lbl_title = QLabel(title, frame)
     lbl_title.setProperty("class", "SettingsSubpageTitle")
-    lbl_hint = QLabel(hint, frame)
+    lbl_hint = QLabel(hint.removesuffix("。"), frame)
     lbl_hint.setProperty("class", "SettingsSubpageHint")
     lbl_hint.setWordWrap(True)
     layout.addWidget(lbl_title)
@@ -912,12 +924,6 @@ def _collect_actions(page: QWidget) -> list[QWidget]:
     for widget in page.findChildren(QToolButton):
         if widget.objectName() == "WorkbenchTopIconButton" and widget not in actions:
             actions.append(widget)
-    # Named non-button controls that must survive the surface migration
-    # (currently the 外观 theme selector on the privacy page) ride along
-    # into the footer, ahead of the push buttons.
-    for widget in page.findChildren(QWidget):
-        if widget.objectName() == "SettingsThemeRow" and widget not in actions:
-            actions.insert(0, widget)
     return actions
 
 
@@ -940,7 +946,7 @@ class StructuredSettingsSurface(QFrame):
         root.setSpacing(12)
         title_label = QLabel(title, self)
         title_label.setProperty("class", "SettingsSurfaceTitle")
-        hint_label = QLabel(hint, self)
+        hint_label = QLabel(hint.removesuffix("。"), self)
         hint_label.setProperty("class", "SettingsSurfaceHint")
         hint_label.setWordWrap(True)
         root.addWidget(title_label)
@@ -948,6 +954,7 @@ class StructuredSettingsSurface(QFrame):
         root.addWidget(_divider(self))
 
         form = QFormLayout()
+        self._form_layout = form
         form.setContentsMargins(0, 0, 0, 0)
         form.setHorizontalSpacing(16)
         form.setVerticalSpacing(10)
@@ -1020,6 +1027,17 @@ class StructuredSettingsSurface(QFrame):
     def text(self) -> str:
         return self._raw_text
 
+    def add_control_row(self, label_text: str, widget: QWidget) -> None:
+        """Add an interactive control as a normal field row (not a footer action)."""
+        widget.setParent(self)
+        self._form_layout.addRow(label_text, widget)
+        label = self._form_layout.labelForField(widget)
+        if label is not None:
+            label.setFixedWidth(FIELD_LABEL_WIDTH)
+            label.setProperty("class", "SettingsFieldKey")
+            _repolish(label)
+        widget.show()
+
     def set_value(self, key: str, value: str) -> None:
         label = self.values.get(key)
         if label is None:
@@ -1054,8 +1072,18 @@ def _migrate_info_page(window, index: int, title: str, hint: str, attr: str, fie
     page.setProperty("settingsBaselineMigrated", True)
     old_source = getattr(window, attr, None)
     actions = _collect_actions(page)
+    # The 外观 selector is a field, not a footer action: extract its combo so
+    # migration can place it in the form grid instead of beside the buttons.
+    theme_row = page.findChild(QWidget, "SettingsThemeRow")
+    theme_combo = theme_row.findChild(QComboBox) if theme_row is not None else None
+    preserve = set(actions)
+    if theme_combo is not None:
+        preserve.add(theme_combo)
     layout = page.layout() or QVBoxLayout(page)
-    _clear_layout(layout, set(actions))
+    _clear_layout(layout, preserve)
+    if theme_row is not None:
+        theme_row.hide()
+        theme_row.deleteLater()
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(16)
     layout.setAlignment(Qt.AlignTop)
@@ -1063,6 +1091,8 @@ def _migrate_info_page(window, index: int, title: str, hint: str, attr: str, fie
     surface = StructuredSettingsSurface(title, hint, fields, page)
     if old_source is not None and hasattr(old_source, "text"):
         surface.setText(old_source.text())
+    if theme_combo is not None:
+        surface.add_control_row("外观", theme_combo)
     surface.set_actions(actions)
     layout.addWidget(surface, 0, Qt.AlignTop)
     layout.addStretch(1)
@@ -1182,7 +1212,7 @@ def _migrate_ai_page(window) -> None:
     credential_store.setToolTip("Windows 凭据管理器")
     window.lbl_settings_ai_credential_store = credential_store
     _add_section(root, surface, "当前配置", [
-        ("Provider", window.lbl_settings_ai_provider),
+        ("AI 服务", window.lbl_settings_ai_provider),
         ("模型", window.lbl_settings_ai_model),
         ("AI 状态", window.lbl_settings_ai_enabled),
         ("API Key", window.lbl_settings_ai_key_status),
@@ -1218,7 +1248,7 @@ def _migrate_ai_page(window) -> None:
     empty_action.clicked.connect(window._open_edit_ai_profile_dialog)
     empty_state.set_action(empty_action)
 
-    # No validation action in the empty state: there is no Provider/model/
+    # No validation action in the empty state: there is no service/model/
     # API-key configuration to validate yet, and a disabled button under
     # the primary CTA only adds noise. The footer 校验配置 appears (enabled)
     # as soon as a profile exists.
@@ -1424,16 +1454,16 @@ def _edit_company_profile(window) -> None:
         QMessageBox.critical(window, "保存失败", f"无法保存公司开票信息：{exc}")
         return
     refresh_company_tax_profile_status(window)
-    _refresh_company_settings_page(window, "公司开票信息已保存到本机。")
+    _refresh_company_settings_page(window, "公司开票信息已保存到本机")
 
 
 def _copy_company_profile(window) -> None:
     text = format_company_tax_info(_company_profile(window))
     if not text:
-        _refresh_company_settings_page(window, "尚未填写可复制的公司开票信息。")
+        _refresh_company_settings_page(window, "尚未填写可复制的公司开票信息")
         return
     QApplication.clipboard().setText(text)
-    _refresh_company_settings_page(window, "开票信息已复制到剪贴板。")
+    _refresh_company_settings_page(window, "开票信息已复制到剪贴板")
 
 
 def _build_company_settings_page(window) -> QWidget:
@@ -1452,7 +1482,7 @@ def _build_company_settings_page(window) -> QWidget:
     title = QLabel("开票信息", header)
     title.setProperty("class", "SettingsSubpageTitle")
     hint = QLabel(
-        "维护公司开票资料，并用于审核发票购买方名称和纳税人识别号。",
+        "维护公司开票资料，并用于审核发票购买方名称和纳税人识别号",
         header,
     )
     hint.setProperty("class", "SettingsSubpageHint")
@@ -1474,7 +1504,7 @@ def _build_company_settings_page(window) -> QWidget:
     surface_title = QLabel("开票与报销主体", surface)
     surface_title.setProperty("class", "SettingsSurfaceTitle")
     surface_hint = QLabel(
-        "信息仅保存在本机；可以复制给商户开票，也可作为发票审核的期望主体。",
+        "信息仅保存在本机；可以复制给商户开票，也可作为发票审核的期望主体",
         surface,
     )
     surface_hint.setProperty("class", "SettingsSurfaceHint")
@@ -1674,7 +1704,7 @@ def _credential_is_missing(window) -> bool:
 def _polish_mailbox_actions(window) -> None:
     add = getattr(window, "btn_settings_mailbox_add", None)
     if add is not None:
-        add.setText("＋ 添加邮箱账号")
+        add.setText("添加邮箱账号")
         add.setAccessibleName("添加邮箱账号")
         add.setToolTip("添加新的邮箱扫描账号")
         add.setMinimumWidth(132)
