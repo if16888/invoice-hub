@@ -7,11 +7,11 @@ cryptography>=50.0.2
 Pillow>=13.0.0
 requests>=2.33.0
 # 2.8.0 fixes HTTPS proxy TLS handling and streaming denial-of-service flaws.
-urllib3>=2.8.0
+urllib3>=2.8.1
 defusedxml>=0.7.1
 beautifulsoup4>=4.15.0
 keyring>=25.7.0
 # Older drivers crash when current system browsers close PDF download popups.
-playwright>=1.66.0
+playwright>=1.66.1
 openpyxl>=3.1.5
-qrcode[pil]>=8.2
+qrcode[pil]>=8.3.1
