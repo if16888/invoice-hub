@@ -179,6 +179,20 @@ class RuntimeDependencySecurityTests(unittest.TestCase):
                 self.assertIn("pdfplumber", source)
                 self.assertFalse(any(name in source for name in _PKCS7_NAMES))
 
+    def test_product_code_does_not_reach_pillow_image_math(self):
+        import re
+
+        image_math_use = re.compile(r"(?:^|\W)(?:ImageMath|from\s+PIL\b|import\s+PIL\b)")
+        offenders: list[str] = []
+        for path in sorted((PROJECT_ROOT / "scripts" / "invoice_fetch").rglob("*.py")):
+            if image_math_use.search(path.read_text(encoding="utf-8")):
+                offenders.append(str(path.relative_to(PROJECT_ROOT)))
+        self.assertEqual(
+            offenders,
+            [],
+            "Pillow/ImageMath product usage requires re-triage of CVE-2026-137940",
+        )
+
     def test_release_and_ci_use_committed_lock_inputs(self):
         workflow_paths = (
             PROJECT_ROOT / ".github/workflows/ci.yml",
