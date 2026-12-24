@@ -113,7 +113,7 @@ class RuntimeDependencySecurityTests(unittest.TestCase):
             "pdfminer.six": "20251230",
             "Pillow": "13.0.0",
             "cryptography": "50.0.0",
-            "urllib3": "2.8.0",
+            "urllib3": "2.8.1",
             "certifi": "2026.10.18",
         }
         for package_name, floor in floors.items():
@@ -125,7 +125,7 @@ class RuntimeDependencySecurityTests(unittest.TestCase):
             "pdfminer-six": "20251230",
             "pillow": "13.0.0",
             "cryptography": "50.0.0",
-            "urllib3": "2.8.0",
+            "urllib3": "2.8.1",
             "certifi": "2026.10.18",
         }
         for package_name, floor in floors.items():
@@ -148,10 +148,10 @@ class RuntimeDependencySecurityTests(unittest.TestCase):
             if line.strip() and not line.lstrip().startswith("#")
         ]
         requirement = next(item for item in requirements if item.name.lower() == "urllib3")
-        for vulnerable in ("1.26.20", "2.6.2", "2.7.0"):
+        for vulnerable in ("1.26.20", "2.6.2", "2.7.0", "2.8.0"):
             with self.subTest(version=vulnerable):
                 self.assertNotIn(Version(vulnerable), requirement.specifier)
-        self.assertIn(Version("2.8.0"), requirement.specifier)
+        self.assertIn(Version("2.8.1"), requirement.specifier)
         self.assertIn(_locked_version("requirements.lock.txt", "urllib3"), requirement.specifier)
 
     def test_pdfminer_cmap_loader_has_no_pickle_loading_path(self):
