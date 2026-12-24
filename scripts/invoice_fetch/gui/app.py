@@ -12841,7 +12841,13 @@ class StartupSplash(QWidget):
 
         # Subtitle / status
         self.status_label = QLabel("正在启动 Invoice Hub...", self)
-        self.status_label.setFont(QFont("Segoe UI", 10))
+        # Keep Chinese text on an installed CJK family. Requesting Segoe UI
+        # makes the first Windows show enumerate fallback fonts, which caused
+        # multi-second cold-start hard-fault stalls before first paint.
+        status_font = QFont()
+        status_font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"])
+        status_font.setPointSize(10)
+        self.status_label.setFont(status_font)
         self.status_label.setStyleSheet("color: #9CA3AF; border: none; background: transparent;")
         self.status_label.setAlignment(Qt.AlignCenter)
         container_layout.addWidget(self.status_label)

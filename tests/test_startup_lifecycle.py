@@ -400,6 +400,18 @@ class StartupLazyPageIntegrationTests(unittest.TestCase):
                 window.close()
                 self.qt_app.processEvents()
 
+    def test_splash_chinese_status_uses_cjk_family_before_fallback(self):
+        from scripts.invoice_fetch.gui.app import StartupSplash
+
+        splash = StartupSplash()
+        try:
+            families = splash.status_label.font().families()
+            self.assertEqual(families[0], "Microsoft YaHei UI")
+            self.assertIn("Microsoft YaHei", families)
+            self.assertNotEqual(families[0], "Segoe UI")
+        finally:
+            splash.close()
+
     def test_splash_show_message_skips_process_events_when_hidden(self):
         from scripts.invoice_fetch.gui.app import StartupSplash
         splash = StartupSplash()
