@@ -50,6 +50,12 @@ class TestCIWorkflowPolicy(unittest.TestCase):
         self.assertIn("name: Audit locked dependencies", source_gates)
         self.assertIn('"pip-audit==2.10.1"', source_gates)
         self.assertIn("python -m pip_audit", source_gates)
+        self.assertIn("--ignore-vuln CVE-2026-137940", source_gates)
+        triage = (
+            PROJECT_ROOT / "docs" / "security" / "v0.2.0-dependency-triage.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("CVE-2026-137940", triage)
+        self.assertIn("GHSA-rr9w-vmjp-9cg9", triage)
         for lock in (
             "requirements.lock.txt",
             "requirements-desktop.lock.txt",

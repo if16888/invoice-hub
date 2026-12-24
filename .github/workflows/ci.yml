@@ -98,7 +98,11 @@ jobs:
           # Audit the committed pins directly. The lock files are the install
           # source, so resolving them again would only duplicate the install step.
           python -m pip install --disable-pip-version-check --no-input --quiet "pip-audit==2.10.1"
-          python -m pip_audit --progress-spinner off --strict --no-deps -r requirements.lock.txt -r requirements-desktop.lock.txt -r requirements-build.lock.txt -r requirements-test.lock.txt
+          # pillow 13.0.0 has no fixed release yet for GHSA-rr9w-vmjp-9cg9 /
+          # CVE-2026-137940 (moderate). Product code does not import PIL or call
+          # ImageMath; remove this ignore once a fixed Pillow is published.
+          # Triage: docs/security/v0.2.0-dependency-triage.md
+          python -m pip_audit --progress-spinner off --strict --no-deps --ignore-vuln CVE-2026-137940 -r requirements.lock.txt -r requirements-desktop.lock.txt -r requirements-build.lock.txt -r requirements-test.lock.txt
 
       - name: Verify CLI help output
         if: github.event_name == 'pull_request'
