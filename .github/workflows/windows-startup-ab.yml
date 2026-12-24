@@ -1,0 +1,76 @@
+name: Windows Startup Font Backend Diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: Font backend ${{ matrix.order }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [DDGG, GGDD]
+    env:
+      PYTHONIOENCODING: utf-8
+      OPTIMIZED_SHA: 8cfe7b9f5b630323d7e46a8134432165c6741010
+      FONT_ENGINE_ORDER: ${{ matrix.order }}
+    steps:
+      - name: Checkout exact source history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.11 x64
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+
+      - name: Build and test the diagnostic-only ETW consumer
+        shell: pwsh
+        run: |
+          git cat-file -e "$env:OPTIMIZED_SHA^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw 'Exact reviewed optimization commit is unavailable' }
+          $collector = Join-Path $env:RUNNER_TEMP "ih-etw-$env:GITHUB_RUN_ATTEMPT"
+          dotnet build scripts/dev/windows_startup_etw/StartupEtw.csproj --configuration Release --output "$collector"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet (Join-Path $collector "StartupEtw.dll") --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet (Join-Path $collector "StartupEtw.dll") --mapped-file-self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ETW_COLLECTOR=$(Join-Path $collector 'StartupEtw.dll')" >> $env:GITHUB_ENV
+          $fixture = Join-Path $env:RUNNER_TEMP "ih-etw-fixture-bin-$env:GITHUB_RUN_ATTEMPT"
+          dotnet build scripts/dev/windows_startup_etw/StartupEtw.csproj --configuration Release --output "$fixture" /p:AssemblyName=InvoiceHub
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ETW_FIXTURE=$(Join-Path $fixture 'InvoiceHub.exe')" >> $env:GITHUB_ENV
+
+      - name: Verify target identity and live mapping with a non-GUI Windows venv fixture
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "ih-fixture-$env:GITHUB_RUN_ATTEMPT"
+          python scripts/dev/windows_startup_etw_fixture.py --output-dir "$output" --collector "$env:ETW_COLLECTOR" --fixture "$env:ETW_FIXTURE" --mapped-files
+          exit $LASTEXITCODE
+
+      - name: Compare the same exact package under the default and GDI font options
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "ih-ab-$env:GITHUB_RUN_ATTEMPT"
+          python scripts/dev/windows_startup_ab.py --output-dir "$output" --optimized-sha "$env:OPTIMIZED_SHA" --etw-collector "$env:ETW_COLLECTOR" --font-engine-order "$env:FONT_ENGINE_ORDER"
+          exit $LASTEXITCODE
+
+      - name: Upload compact diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-startup-font-${{ matrix.order }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ih-ab-${{ github.run_attempt }}/evidence
+            ${{ runner.temp }}/ih-fixture-${{ github.run_attempt }}/evidence
+          if-no-files-found: warn
+          retention-days: 30
