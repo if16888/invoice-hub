@@ -289,7 +289,7 @@ def build_installer(build: Build, iscc: Path, work: Path, evidence: Path) -> Non
 
 
 def same_path(left: str, right: Path) -> bool:
-    return bool(left) and os.path.normcase(os.path.abspath(left)) == os.path.normcase(str(right.resolve()))
+    return bool(left) and os.path.normcase(str(Path(left).resolve())) == os.path.normcase(str(right.resolve()))
 
 
 @contextmanager

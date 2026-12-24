@@ -172,7 +172,7 @@ class StartupABDiagnosticTests(unittest.TestCase):
                 self.assertEqual("".join(c[3]["font_backend"] for c in calls), order)
                 self.assertEqual([c[3]["backend_sample_index"] for c in calls], [1, 2, 1, 2])
                 self.assertTrue(all(c[3]["mapped_files"] and c[3]["observe_native"] and
-                                    c[3]["etw_collector"] == collector and not c[3]["fresh_install"] for c in calls))
+                                    c[3]["etw_collector"] == collector.resolve() and not c[3]["fresh_install"] for c in calls))
                 installer.assert_not_called()
                 hashed.assert_called_once()
                 smoked.assert_called_once()
@@ -448,6 +448,23 @@ class StartupABDiagnosticTests(unittest.TestCase):
                 with ab.installed_executable(build, Path("unused"), {}):
                     self.fail("Should not enter installation")
             command.assert_not_called()
+
+    def test_same_path_canonicalizes_resolved_aliases_and_rejects_empty_or_other(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real = root / "real"
+            real.mkdir()
+            target = real / "install"
+            target.mkdir()
+            self.assertTrue(ab.same_path(str(target), target))
+            self.assertFalse(ab.same_path("", target))
+            self.assertFalse(ab.same_path(str(root / "other"), target))
+            alias = root / "alias"
+            try:
+                alias.symlink_to(real, target_is_directory=True)
+            except OSError:
+                self.skipTest("Symlink creation is unavailable in this environment")
+            self.assertTrue(ab.same_path(str(alias / "install"), target))
 
     def test_install_failure_preserves_bounded_inno_log_tail(self):
         with tempfile.TemporaryDirectory() as tmp:
