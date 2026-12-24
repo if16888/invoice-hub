@@ -114,3 +114,16 @@ python scripts/dev/windows_startup_ab.py --output-dir "$env:TEMP\ih-font-ddgg" -
 四次实际 checker 判定与 `font_evidence_complete` 分列。后者逐样本检查完整 ETW、零丢失、进程身份及映射身份、字体目录解析、原始调度/缺页与日志传输 SHA，并核验各后端首次样本的同 TID 闪屏边界。零硬缺页是合法结果。某个时间门禁失败不跳过后续样本，也不能把缺失的 ETW 数据计作诊断成功。`PERF_AB_ETW_RAW` 仍保留目标级压缩 JSON，未启用新的 provider。
 
 四次计时完成后，锁定源码环境以每个 QPA 选项独立运行一次中文简繁体及金额字符塑形和真实标准中文消息框的 Paint、默认按钮与 Esc 烟测（`PERF_AB_FONT_QT`、`font-qt-D/G.json`）。该辅助证据仅确认原生 QPA 平台、选项、实际 glyph runs/非缺字及对话框行为；不会计入正式首帧门禁，不能证明每个 glyph 使用纯 GDI 或覆盖物理 DPI/显示器组合。在两台 runner 上分别区分首次位置与已暖位置，不能直接把第二后端首次进程等同于整台机器冷启动。
+
+### 2026-12-24 回归排查结论
+
+`master@76f6e76b62bb` 的 v0.2.0-rc1 pre-tag audit（run `51606673388`）首启为 5623 ms，超过 5000 ms 门槛：`splash_shown=3829 ms`、`window_constructed=4829 ms`，其余 `APP_INIT_MS=155`、`GUI_INIT_MS=894`、`FIRST_LOAD_MS=41` 均正常。与历史 audit 对照（2026-11-04 成功 run `41844343808`：4624 ms / `splash_shown=2953 ms`；2026-11-27 失败 run `46017090758`：7327 ms / `splash_shown=5062 ms`），差异集中在首次 Windows 进程的闪屏构建/显示阶段，而不是窗口构造或业务加载。
+
+同包字体后端诊断（run `46029535177`）显示，无论先运行 D 还是 G，每台新鲜 runner 的第一次进程都付出 12.8–16.7 s 的首次字体初始化成本，同一 runner 的后续进程回落到 1.1–3.5 s：
+
+| 顺序 | 首个后端首次样本 | 第二个后端首次样本 | 后续重复样本 |
+|---|---|---|---|
+| DDGG | D 16718 ms（`splash_shown=12500`） | G 2687 ms | 2515 / 1843 ms |
+| GGDD | G 12842 ms（`splash_shown=9609`） | D 3483 ms | 1201 / 1109 ms |
+
+因此切换到 GDI 后端不能消除首次开销，问题指向真正首次文本显示时的字体回退扫描：闪屏中文状态文本显式请求 `Segoe UI`，Windows 上该系统字体不含中文字形，触发 DirectWrite 枚举并回退系统字体。修复将闪屏中文状态标签改为优先请求已安装的 `Microsoft YaHei UI` / `Microsoft YaHei`（与全局 UI 字体栈一致），保留 5000 ms 门槛和原有检查器不变。
