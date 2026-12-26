@@ -519,7 +519,8 @@ class StartupABDiagnosticTests(unittest.TestCase):
                 return 0
 
             record = {"sample": "installed-01-A"}
-            with patch.object(ab, "installer_registrations", side_effect=lambda: list(registrations)), \
+            with patch.object(ab, "require_no_installation"), \
+                    patch.object(ab, "installer_registrations", side_effect=lambda: list(registrations)), \
                     patch.object(ab, "run_logged", side_effect=fake_command):
                 with ab.installed_executable(build, sample, record) as installed:
                     self.assertEqual(installed, install / "InvoiceHub.exe")

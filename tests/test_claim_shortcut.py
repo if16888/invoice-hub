@@ -1,8 +1,13 @@
 """Single-invoice assignment shortcut must not inherit the bulk selection."""
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+# Native popup windows need an interactive desktop; exercise the real combo
+# popup on Qt's deterministic offscreen platform instead.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt, QItemSelectionModel
 from PySide6.QtTest import QTest

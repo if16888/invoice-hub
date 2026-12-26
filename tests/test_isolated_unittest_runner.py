@@ -174,12 +174,13 @@ class IsolatedUnittestRunnerTests(unittest.TestCase):
                 f"Union mismatch with shard_count={shard_count}",
             )
 
-    def test_default_lane_ownership_includes_layout_and_excludes_native(self):
+    def test_default_lane_ownership_excludes_native_and_pytest_only_modules(self):
         with tempfile.TemporaryDirectory() as td:
             tests_dir = Path(td) / "tests"
             tests_dir.mkdir()
             for name in (
                 "test_other.py",
+                "test_product_audit_fixes.py",
                 "test_workbench_layout.py",
                 "test_workbench_native_geometry.py",
             ):
@@ -205,9 +206,10 @@ class IsolatedUnittestRunnerTests(unittest.TestCase):
                 self.assertEqual(runner.main(), 0)
 
         self.assertIn("tests.test_workbench_layout", executed)
+        self.assertNotIn("tests.test_product_audit_fixes", executed)
         self.assertNotIn("tests.test_workbench_native_geometry", executed)
         self.assertIn(
-            "excluded_modules=tests.test_workbench_native_geometry",
+            "excluded_modules=tests.test_product_audit_fixes,tests.test_workbench_native_geometry",
             output.getvalue(),
         )
 
