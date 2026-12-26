@@ -99,6 +99,18 @@ class HciV1DesktopTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def setUp(self):
+        # These desktop tests describe a fresh profile. Isolate config reads
+        # from the developer's real mailbox settings without touching files.
+        self._config_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._config_dir.cleanup)
+        config_root = patch(
+            "scripts.invoice_fetch.config.PROJECT_ROOT",
+            Path(self._config_dir.name),
+        )
+        config_root.start()
+        self.addCleanup(config_root.stop)
+
     def make_window(self, td):
         window = InvoiceReviewApp(Path(td) / "hci-v1.db")
         window.resize(1600, 900)

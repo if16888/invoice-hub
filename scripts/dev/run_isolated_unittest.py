@@ -232,10 +232,14 @@ def main() -> int:
     parser.add_argument(
         "--exclude-module",
         action="append",
-        default=["tests.test_workbench_native_geometry"],
+        default=[
+            "tests.test_workbench_native_geometry",
+            "tests.test_product_audit_fixes",
+        ],
         help=(
             "Test module owned by another lane and excluded from this run. "
-            "Native workbench geometry is excluded by default."
+            "Native workbench geometry is excluded by default. The pytest-only "
+            "product audit module runs separately in local CI preflight."
         ),
     )
     parser.add_argument("--module-timeout-seconds", type=int, default=900)

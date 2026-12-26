@@ -1,8 +1,13 @@
+import os
 import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
+
+# Native Windows popup visibility depends on the interactive desktop; keep the
+# actual filter/combo interaction contract deterministic in isolated runs.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QDate, QEvent, QItemSelectionModel, QPoint, Qt
 from PySide6.QtTest import QTest
