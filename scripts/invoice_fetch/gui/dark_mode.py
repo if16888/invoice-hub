@@ -148,6 +148,72 @@ def dark_stylesheet(base: str) -> str:
     )
 
 
+_DARK_ASSET_TO_LIGHT = (
+    ("chevron_down_dark.svg", "chevron_down.svg"),
+    ("chevron_up_dark.svg", "chevron_up.svg"),
+    ("checkbox_checked_dark.svg", "checkbox_checked.svg"),
+    ("checkbox_partial_dark.svg", "checkbox_partial.svg"),
+)
+
+
+def _light_stylesheet_snapshot(source: str) -> str:
+    """Return the light-theme equivalent of QSS captured while dark is active.
+
+    The canonical builder consults ``dark_active()`` for QSS image asset names,
+    so a canonical stylesheet assembled during dark startup embeds dark-only
+    icon URLs.  Reversing those names keeps the saved light snapshot equal to
+    what a light startup would build; ``dark_stylesheet`` reapplies them.
+    """
+    light = source
+    for dark_name, light_name in _DARK_ASSET_TO_LIGHT:
+        light = light.replace(dark_name, light_name)
+    return light
+
+
+def _set_widget_stylesheet(widget, stylesheet: str) -> None:
+    """Assign widget QSS without letting our own StyleChange recurse."""
+    if widget.styleSheet() == stylesheet:
+        return
+    widget._dark_style_busy = True
+    try:
+        widget.setStyleSheet(stylesheet)
+    finally:
+        widget._dark_style_busy = False
+
+
+def _reconcile_widget_stylesheet(widget, source: str) -> tuple[str | None, str | None, str]:
+    """Update a widget's light/dark snapshots for ``source`` while dark is active.
+
+    Returns ``(light_snapshot, dark_snapshot, themed_qss)``.  A source that
+    extends the previous dark QSS is an append made while dark (for example the
+    Settings token rules or entity-list rules): its suffix advances the saved
+    light copy and is darkified for the live copy.  Any other non-empty source
+    is a full replacement, so it becomes the new light snapshot.  An empty
+    source clears tracked snapshots when the widget previously had a dark
+    stylesheet.
+    """
+    previous_light = getattr(widget, "_ih_light_qss", None)
+    previous_dark = getattr(widget, "_dark_applied_qss", None)
+    if not source:
+        if previous_dark:
+            widget._ih_light_qss = ""
+            widget._dark_applied_qss = ""
+            return "", "", ""
+        return previous_light, previous_dark, ""
+    if previous_dark and source == previous_dark:
+        return previous_light, previous_dark, previous_dark
+    if previous_dark and source.startswith(previous_dark):
+        appended = _light_stylesheet_snapshot(source[len(previous_dark):])
+        light = (previous_light or "") + appended
+        themed = previous_dark + dark_stylesheet(appended)
+    else:
+        light = _light_stylesheet_snapshot(source)
+        themed = dark_stylesheet(light)
+    widget._ih_light_qss = light
+    widget._dark_applied_qss = themed
+    return light, themed, themed
+
+
 class _DarkStyleFilter(QObject):
     """Theme local and lazily constructed QSS, including baseline reapplications."""
 
@@ -162,24 +228,41 @@ class _DarkStyleFilter(QObject):
         if not isinstance(widget, QWidget) or getattr(widget, "_dark_style_busy", False):
             return
         source = widget.styleSheet()
-        if not source or source == getattr(widget, "_dark_applied_qss", None):
+        if source == getattr(widget, "_dark_applied_qss", None):
             return
-        # Remember the pre-theme original so a later runtime switch back to
-        # light can restore it exactly (the color map is many-to-one).
-        if not hasattr(widget, "_ih_light_qss"):
-            widget._ih_light_qss = source
-        previous = getattr(widget, "_dark_applied_qss", "")
-        if previous and source.startswith(previous):
-            themed = previous + dark_stylesheet(source[len(previous):])
-        else:
-            themed = dark_stylesheet(source)
-        widget._dark_applied_qss = themed
+        _light, _dark, themed = _reconcile_widget_stylesheet(widget, source)
         if themed != source:
-            widget._dark_style_busy = True
-            try:
-                widget.setStyleSheet(themed)
-            finally:
-                widget._dark_style_busy = False
+            _set_widget_stylesheet(widget, themed)
+
+
+def append_widget_stylesheet(widget, fragment: str) -> None:
+    """Append a light QSS fragment while keeping dark snapshots synchronized.
+
+    ``setStyleSheet(widget.styleSheet() + fragment)`` is unsafe during dark:
+    the live stylesheet is the dark-applied copy, so a later switch to light
+    would replay only the pre-append snapshot.  Theme hooks that append rules
+    (the Settings token contract) call this helper instead, so both snapshots
+    advance immediately even before Qt delivers a StyleChange event.
+    """
+    if widget is None or not fragment:
+        return
+    if not _dark_active():
+        widget.setStyleSheet(widget.styleSheet() + fragment)
+        return
+    source = widget.styleSheet()
+    light, dark, themed = _reconcile_widget_stylesheet(widget, source)
+    if themed != source:
+        _set_widget_stylesheet(widget, themed)
+    appended = _light_stylesheet_snapshot(fragment)
+    if not light:
+        light = appended
+        dark = dark_stylesheet(appended)
+    else:
+        light = light + appended
+        dark = (dark or "") + dark_stylesheet(appended)
+    widget._ih_light_qss = light
+    widget._dark_applied_qss = dark
+    _set_widget_stylesheet(widget, dark)
 
 
 
@@ -204,37 +287,88 @@ def dark_palette() -> QPalette:
     return palette
 
 
+def _reconcile_app_stylesheet(app) -> tuple[str, str]:
+    """Track the application-level stylesheet across dark/light switches.
+
+    The application QSS is usually empty (the canonical sheet lives on the
+    main window), but tests and host integrations may install one.  Keep the
+    same latest-light plus appended-rules semantics as widgets.
+    """
+    base = app.property("_ih_base_stylesheet")
+    current = app.styleSheet()
+    dark_snapshot = getattr(app, "_dark_applied_qss", None)
+    if base is None:
+        base = _light_stylesheet_snapshot(current)
+    elif dark_snapshot is not None and current == dark_snapshot:
+        pass
+    elif dark_snapshot and current.startswith(dark_snapshot):
+        appended = _light_stylesheet_snapshot(current[len(dark_snapshot):])
+        base = base + appended
+    elif current != base:
+        base = _light_stylesheet_snapshot(current)
+    themed = dark_stylesheet(base) if base else ""
+    app.setProperty("_ih_base_stylesheet", base)
+    app._ih_light_qss = base
+    if themed or hasattr(app, "_dark_applied_qss"):
+        app._dark_applied_qss = themed
+    return base, themed
+
+
 def set_app_theme(app, dark: bool) -> bool:
     """Apply light/dark at runtime; returns True when dark is active.
 
     Darkening installs the per-widget style filter (which then themes
     lazily constructed QSS on polish) and sweeps existing widgets.
-    Lightening restores each widget's stored pre-theme stylesheet and the
-    original application stylesheet/palette cached on first use.
+    Lightening reconciles any pending dark-time stylesheet updates, restores
+    each widget's latest light snapshot and the original application
+    stylesheet/palette.
     """
     global _DARK_ACTIVE
+    was_dark = _DARK_ACTIVE is True
+    if app is not None and app.property("_ih_dark") is not None:
+        was_dark = bool(app.property("_ih_dark"))
     _DARK_ACTIVE = bool(dark)
     if app is None:
         return bool(dark)
     from PySide6.QtWidgets import QWidget
 
-    base = app.property("_ih_base_stylesheet")
-    if base is None:
-        base = app.styleSheet()
-        app.setProperty("_ih_base_stylesheet", base)
-        app.setProperty("_ih_base_palette", QPalette(app.palette()))
+    base, themed_app = _reconcile_app_stylesheet(app)
+    base_palette = app.property("_ih_base_palette")
+    if base_palette is None:
+        base_palette = QPalette(app.palette())
+        app.setProperty("_ih_base_palette", base_palette)
+    elif dark and not was_dark:
+        # Returning from light: remember the palette the UI is leaving.
+        base_palette = QPalette(app.palette())
+        app.setProperty("_ih_base_palette", base_palette)
     app.setProperty("_ih_dark", bool(dark))
 
+    windows = [
+        (window, (window, *window.findChildren(QWidget)))
+        for window in app.topLevelWidgets()
+    ]
     if not dark:
-        app.setStyleSheet(base)
-        saved_palette = app.property("_ih_base_palette")
-        if saved_palette is not None:
-            app.setPalette(saved_palette)
-        for window in app.topLevelWidgets():
-            for widget in (window, *window.findChildren(QWidget)):
-                original = getattr(widget, "_ih_light_qss", None)
-                if original is not None and widget.styleSheet() != original:
-                    widget.setStyleSheet(original)
+        # Capture stylesheet changes made while dark that have not reached the
+        # event filter yet (for example a synchronous settings pipeline
+        # followed immediately by a theme switch) before restoring light.
+        if was_dark:
+            for _window, widgets in windows:
+                for widget in widgets:
+                    if getattr(widget, "_dark_style_busy", False):
+                        continue
+                    source = widget.styleSheet()
+                    if source != getattr(widget, "_dark_applied_qss", None):
+                        _reconcile_widget_stylesheet(widget, source)
+        if app.styleSheet() != base:
+            app.setStyleSheet(base)
+        if base_palette is not None:
+            app.setPalette(base_palette)
+        if was_dark:
+            for _window, widgets in windows:
+                for widget in widgets:
+                    original = getattr(widget, "_ih_light_qss", None)
+                    if original is not None and widget.styleSheet() != original:
+                        _set_widget_stylesheet(widget, original)
         return False
 
     style_filter = getattr(app, "_invoice_hub_dark_style_filter", None)
@@ -242,16 +376,12 @@ def set_app_theme(app, dark: bool) -> bool:
         style_filter = _DarkStyleFilter(app)
         app._invoice_hub_dark_style_filter = style_filter
         app.installEventFilter(style_filter)
-    if base and base != getattr(app, "_dark_applied_qss", None):
-        themed = dark_stylesheet(base)
-        app._dark_applied_qss = themed
-        app._ih_light_qss = base
-        app.setStyleSheet(themed)
+    if app.styleSheet() != themed_app:
+        app.setStyleSheet(themed_app)
     app.setPalette(dark_palette())
-    for window in app.topLevelWidgets():
-        style_filter.apply(window)
-        for child in window.findChildren(QWidget):
-            style_filter.apply(child)
+    for _window, widgets in windows:
+        for widget in widgets:
+            style_filter.apply(widget)
     return True
 
 
@@ -271,6 +401,7 @@ def apply_app_theme(app) -> bool:
 __all__ = [
     "DARK_COLOR_MAP",
     "apply_app_theme",
+    "append_widget_stylesheet",
     "dark_active",
     "set_app_theme",
     "is_dark",

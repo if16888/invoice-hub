@@ -7367,6 +7367,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         from .workbench_settings import sync_workbench_settings, workbench_settings
 
         set_app_theme(QApplication.instance(), bool(dark))
+        # Semantic SVG icons bake their stroke color; swap every provider-owned
+        # widget/action/header icon to the newly active palette immediately.
+        IconProvider.refresh_theme_icons(QApplication.instance())
         settings = workbench_settings()
         settings.setValue("theme/dark", bool(dark))
         sync_workbench_settings(settings)

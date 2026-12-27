@@ -5421,7 +5421,10 @@ class ClaimGroupsTests(unittest.TestCase):
                     self.assertTrue(hasattr(window, "import_recent_timeline"))
                     self.assertEqual(window.import_source_card.accessibleName(), "导入来源")
                     self.assertTrue(window.import_mail_accounts_card.lbl_title.text())
-                    self.assertEqual(window.import_mail_recent_card.lbl_title.text(), "本次运行")
+                    # A recorded scan summary is terminal evidence even before
+                    # the Imports page is first opened; preserve that outcome
+                    # instead of resetting the card to its generic idle title.
+                    self.assertEqual(window.import_mail_recent_card.lbl_title.text(), "同步完成")
                     next(action for action in window.import_mail_more_menu.actions() if action.text() == "管理邮箱").trigger()
                     app.processEvents()
                     self.assertIs(window.center_stack.currentWidget(), window.settings_page)

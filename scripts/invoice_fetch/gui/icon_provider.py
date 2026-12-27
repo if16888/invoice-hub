@@ -93,3 +93,81 @@ class IconProvider:
         style = app.style() if app is not None else None
         sp = _FALLBACK.get(semantic, QStyle.SP_FileIcon)
         return style.standardIcon(sp) if style else QIcon()
+
+    @classmethod
+    def refresh_theme_icons(cls, app=None) -> int:
+        """Reapply cached semantic icons after a dark/light theme switch.
+
+        SVGs bake their stroke color into pixmaps. Widgets that installed an
+        icon once must receive the freshly themed QIcon instead of keeping the
+        old palette until restart. Matching is by the generated icon identity,
+        so only provider-owned icons are touched.
+        """
+        from PySide6.QtWidgets import QAbstractButton, QListWidget, QTableWidget, QTreeWidget
+
+        app = app or QApplication.instance()
+        if app is None:
+            return 0
+        from .dark_mode import dark_active
+
+        stale_is_dark = not dark_active()
+        replacements: dict[int, QIcon] = {}
+        for (semantic, is_dark), cached in list(cls._cache.items()):
+            if is_dark != stale_is_dark:
+                continue
+            fresh = cls.icon(semantic)
+            for old in (cached, QIcon(cached)):
+                replacements[old.cacheKey()] = fresh
+        if not replacements:
+            return 0
+
+        refreshed = 0
+
+        def refresh_item_icon(item) -> int:
+            icon = item.icon()
+            if not icon.isNull() and icon.cacheKey() in replacements:
+                item.setIcon(QIcon(replacements[icon.cacheKey()]))
+                return 1
+            return 0
+
+        for widget in app.allWidgets():
+            if isinstance(widget, QAbstractButton):
+                icon = widget.icon()
+                if not icon.isNull() and icon.cacheKey() in replacements:
+                    widget.setIcon(QIcon(replacements[icon.cacheKey()]))
+                    refreshed += 1
+            if isinstance(widget, QTableWidget):
+                header = widget.horizontalHeader()
+                for column in range(widget.columnCount()):
+                    item = widget.horizontalHeaderItem(column)
+                    if item is None:
+                        continue
+                    refreshed += refresh_item_icon(item)
+                for row in range(widget.rowCount()):
+                    for column in range(widget.columnCount()):
+                        item = widget.item(row, column)
+                        if item is not None:
+                            refreshed += refresh_item_icon(item)
+            elif isinstance(widget, QListWidget):
+                for row in range(widget.count()):
+                    item = widget.item(row)
+                    if item is not None:
+                        refreshed += refresh_item_icon(item)
+            elif isinstance(widget, QTreeWidget):
+                pending_items = [widget.topLevelItem(index) for index in range(widget.topLevelItemCount())]
+                while pending_items:
+                    item = pending_items.pop()
+                    if item is None:
+                        continue
+                    refreshed += refresh_item_icon(item)
+                    pending_items.extend(item.child(index) for index in range(item.childCount()))
+            try:
+                actions = widget.actions()
+            except (AttributeError, RuntimeError):
+                continue
+            for action in actions:
+                icon = action.icon()
+                if not icon.isNull() and icon.cacheKey() in replacements:
+                    action.setIcon(QIcon(replacements[icon.cacheKey()]))
+                    refreshed += 1
+        return refreshed

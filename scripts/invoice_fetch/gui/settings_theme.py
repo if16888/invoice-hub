@@ -141,7 +141,9 @@ def apply_settings_token_contract(page: QWidget | None) -> None:
     if tabs is None or not isValid(tabs):
         return
 
-    tabs.setStyleSheet(tabs.styleSheet() + "\n" + _settings_token_qss())
+    from .dark_mode import append_widget_stylesheet
+
+    append_widget_stylesheet(tabs, "\n" + _settings_token_qss())
     for index in range(tabs.stack.count()):
         tabs.stack.widget(index).setProperty('surfaceRole', 'page')
     page.setProperty("settingsTokenContractVersion", DESIGN_TOKEN_VERSION)
