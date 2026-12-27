@@ -2562,6 +2562,11 @@ class InvoiceDetailPanel(QWidget):
 
         self.lbl_sum_status.setProperty("class", "StatusBadge")
         self.lbl_sum_status.setProperty("surface", "detail")
+        # The amount row is taller than a compact status pill. A Preferred
+        # vertical policy stretches only this badge to the row height, which
+        # makes a read-only status look like a large outlined button. Keep the
+        # badge at its intrinsic compact size, matching other status surfaces.
+        self.lbl_sum_status.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
 
 

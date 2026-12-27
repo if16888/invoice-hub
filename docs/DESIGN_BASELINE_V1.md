@@ -102,6 +102,29 @@ Desktop primary buttons use content width, not full-page width.
 - Badge columns reserve enough width for the longest supported label after
   internal padding at every supported DPI. Never solve clipping by reducing
   text below the type baseline.
+- A compact status badge keeps its intrinsic height inside a taller row. Never
+  stretch a read-only badge vertically until it resembles an outlined button.
+- Each user action has one canonical visible control. Compatibility aliases may
+  remain in code, but they must update that same control rather than expose a
+  second button with the same effect.
+- In a zero-work state, onboarding owns the single primary emphasis. A header
+  link to the empty destination stays available as a secondary action.
+
+### Review protocol
+
+Inspecting only the changed component or an empty first-run page is not enough.
+
+1. Enumerate each page across empty, populated, in-progress, completed,
+   failed/cancelled, and compact-width states that the page can actually show.
+2. Render native, settled screenshots and inspect every visible control. Wait
+   for asynchronous previews and layout repaints before judging geometry.
+3. Compare every control with its visible peers: size versus content, height,
+   semantic variant, single-primary hierarchy, and duplicate effects.
+4. Exercise apparent affordances. A pointer, hover state, colored chip, or
+   button-like outline creates a click contract; keyboard and test paths must
+   prove that the same action works from the owning context.
+5. Turn each finding into a geometry, hierarchy, or interaction assertion so
+   the existing suite could not have passed with that state broken.
 
 ## Page archetypes
 

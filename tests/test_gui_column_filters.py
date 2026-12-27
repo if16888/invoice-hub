@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
 
 from scripts.invoice_fetch.db import InvoiceDB
 
@@ -553,7 +554,14 @@ class GuiColumnFilterTests(unittest.TestCase):
         ])
         window.resize(1440, 900)
         window.show()
-        self.app.processEvents()
+        # Column widths are applied by the deferred native layout pass. Give
+        # slower CI runners time to settle before measuring font metrics.
+        for _ in range(50):
+            self.app.processEvents()
+            if window.table.columnWidth(1) >= 80:
+                break
+            QTest.qWait(20)
+        self.assertGreaterEqual(window.table.columnWidth(1), 80)
 
         rows = {
             window.table.item(row, 5).text(): row

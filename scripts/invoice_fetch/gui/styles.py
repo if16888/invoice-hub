@@ -824,6 +824,9 @@ QPushButton[variant="secondary"][tone="warning"] {
 QPushButton[variant="secondary"][tone="danger"] {
     color: #B91C1C;
     border: 1px solid #FCA5A5;
+    /* Match the 32px rendered peer height (30px content + border). */
+    min-height: 30px;
+    max-height: 30px;
 }
 QPushButton[variant="secondary"][tone="danger"]:hover {
     background-color: #FEF3F2;

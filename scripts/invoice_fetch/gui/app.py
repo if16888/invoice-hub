@@ -4731,7 +4731,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     if is_default:
                         row_layout.addWidget(make_badge("默认扫描账号", variant="primary"))
 
-                    row_layout.addWidget(make_badge(provider.upper(), variant="info"))
+                    # Provider is read-only metadata. Keep it visually quiet:
+                    # the adjacent scan-range chip is the only blue, actionable
+                    # chip in this row.
+                    row_layout.addWidget(make_badge(provider.upper(), variant="muted"))
                     scan_range_button = make_button(
                         f"最近 {months} 个月",
                         variant="chip",
@@ -6205,10 +6208,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.btn_overview_new_review = make_button("处理新增", variant="primary")
         self.btn_overview_new_review.clicked.connect(self._open_new_invoice_review)
         self.btn_overview_new_review.hide()
-        lc_layout.addWidget(self.btn_overview_new_review)
+        lc_layout.addWidget(self.btn_overview_new_review, 0, Qt.AlignLeft)
         self.btn_overview_history_review = make_button("开始审核", variant="secondary")
         self.btn_overview_history_review.clicked.connect(lambda: self._switch_main_page("review"))
-        lc_layout.addWidget(self.btn_overview_history_review)
+        lc_layout.addWidget(self.btn_overview_history_review, 0, Qt.AlignLeft)
 
         right_card = SectionCard("关注项", hint="只显示会阻塞审核或导出的事项。")
         rc_layout = right_card.body_layout

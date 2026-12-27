@@ -446,6 +446,13 @@ def _sync_dashboard_hci(window, metrics=None) -> None:
     if button is not None:
         count = counts["to_review"]
         button.setText("继续审核" if count else "查看审核工作台")
+        # With no pending review work the empty onboarding action ("开始导入")
+        # owns the page's primary emphasis; this header link stays available
+        # as a secondary route to the workbench.
+        variant = "primary" if count else "secondary"
+        if button.property("variant") != variant:
+            button.setProperty("variant", variant)
+            _repolish(button)
         button.setEnabled(True)
 
     badge = getattr(window, "lbl_hci_task_total", None)

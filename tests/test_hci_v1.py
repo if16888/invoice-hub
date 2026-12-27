@@ -369,6 +369,18 @@ class HciV1DesktopTests(unittest.TestCase):
                 self.assertEqual([chip.text() for chip in chips], ["最近 6 个月"])
                 self.assertEqual(chips[0].property("variant"), "chip")
                 self.assertIn("修改扫描范围", chips[0].toolTip())
+                provider_badges = [
+                    label for label in window.imports_page.findChildren(QLabel)
+                    if label.isVisible() and label.property("class") == "StatusBadge"
+                    and label.text() == "QQ"
+                ]
+                self.assertEqual(len(provider_badges), 1)
+                self.assertEqual(provider_badges[0].property("variant"), "muted")
+                chip_variants = [
+                    button for button in window.imports_page.findChildren(QPushButton)
+                    if button.isVisible() and button.property("variant") == "chip"
+                ]
+                self.assertEqual(chip_variants, chips)
                 with patch(
                     "scripts.invoice_fetch.gui.app.SingleTaskMailboxDialog",
                     FakeMailboxDialog,
@@ -419,6 +431,30 @@ class HciV1DesktopTests(unittest.TestCase):
                 self.assertIs(review_actions[0], window.btn_hci_import_review_result)
                 self.assertTrue(review_actions[0].isEnabled())
                 self.assertIn("2", review_actions[0].text())
+            finally:
+                window.db.close()
+                window.close()
+                window.deleteLater()
+                self.app.processEvents()
+
+    def test_empty_dashboard_keeps_only_the_import_action_primary(self):
+        with tempfile.TemporaryDirectory() as td:
+            window = self.make_window(td)
+            try:
+                window._switch_main_page("overview")
+                for _ in range(4):
+                    self.app.processEvents()
+                header_action = window.btn_hci_continue_tasks
+                import_actions = [
+                    button for button in window.overview_page.findChildren(QPushButton)
+                    if button.isVisible() and button.text() == "开始导入"
+                ]
+                self.assertEqual(header_action.text(), "查看审核工作台")
+                self.assertEqual(header_action.property("variant"), "secondary")
+                self.assertEqual(len(import_actions), 1)
+                self.assertEqual(import_actions[0].property("variant"), "primary")
+                self.assertTrue(header_action.isEnabled())
+                self.assertTrue(import_actions[0].isEnabled())
             finally:
                 window.db.close()
                 window.close()
