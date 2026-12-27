@@ -137,6 +137,9 @@ class SellerCategoryPreferenceGuiTests(unittest.TestCase):
         before = self.view.db.get_all_invoices()
         def choose(dialog):
             self.assertFalse(dialog.forget_button.isEnabled())
+            self.assertEqual(dialog.table.objectName(), "DialogDataTable")
+            self.assertFalse(dialog.table.isHidden())
+            self.assertFalse(dialog.table.showGrid())
             for row in range(dialog.table.rowCount()):
                 if dialog.table.item(row, 0).text() == 'Synthetic Seller':
                     dialog.table.selectRow(row)
@@ -163,6 +166,8 @@ class SellerCategoryPreferenceGuiTests(unittest.TestCase):
         def inspect(dialog):
             self.assertEqual(dialog.table.rowCount(), 0)
             self.assertFalse(dialog.empty_hint.isHidden())
+            self.assertTrue(dialog.table.isHidden())
+            self.assertEqual(dialog.empty_hint.property("class"), "DialogEmptyState")
             self.assertFalse(dialog.forget_button.isEnabled())
             self.assertEqual(dialog.selected_sellers(), ())
             return QDialog.Rejected

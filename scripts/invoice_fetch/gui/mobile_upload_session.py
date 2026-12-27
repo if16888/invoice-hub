@@ -514,24 +514,45 @@ class MobileUploadSessionPanel(QFrame):
 
     def _build_idle(self):
         page = QWidget(self)
-        layout = QVBoxLayout(page); layout.setContentsMargins(0, 0, 0, 0); layout.setSpacing(8)
-        title = QLabel("连接准备"); title.setProperty("class", "SectionTitle")
+        layout = QVBoxLayout(page); layout.setContentsMargins(0, 0, 0, 0); layout.setSpacing(10)
+        surface = QFrame(page)
+        surface.setObjectName("MobilePrepSurface")
+        surface_layout = QVBoxLayout(surface)
+        surface_layout.setContentsMargins(16, 14, 16, 14)
+        surface_layout.setSpacing(7)
+        title = QLabel("连接准备", surface)
+        title.setObjectName("MobilePrepHeading")
         desc = QLabel(
             "从手机上传发票原件、行程单或证明材料。\n"
-            "手机和电脑需要连接同一局域网。\n"
-            "服务仅在本机局域网开启，原件经明文 HTTP 传输；请仅在受信任网络使用，用完请停止服务"
+            "手机和电脑需要连接同一局域网。",
+            surface,
         )
-        desc.setWordWrap(True); desc.setProperty("class", "SectionHint")
+        desc.setObjectName("MobilePrepBody")
+        desc.setWordWrap(True)
         self.lbl_idle_network = QLabel(
             "网络：局域网 · 自动检测\n支持：PDF / OFD / PNG / JPG / JPEG / HEIC\n上传后：自动进入审核队列"
         )
+        self.lbl_idle_network.setObjectName("MobilePrepMeta")
         self.lbl_idle_network.setWordWrap(True)
         self.lbl_idle_firewall = QLabel("Windows 防火墙：启动手机上传后检查")
+        self.lbl_idle_firewall.setObjectName("MobilePrepMeta")
         self.lbl_idle_firewall.setWordWrap(True)
-        self.lbl_idle_firewall.setProperty("class", "SectionHint")
+        surface_layout.addWidget(title)
+        surface_layout.addWidget(desc)
+        surface_layout.addWidget(self.lbl_idle_network)
+        surface_layout.addWidget(self.lbl_idle_firewall)
         self.lbl_idle_notice = WrappedTextLabel("")
-        self.lbl_idle_notice.setProperty("class", "SectionHint")
+        self.lbl_idle_notice.setObjectName("MobilePrepSafety")
         self.lbl_idle_notice.hide()
+        self.lbl_idle_safety = QLabel(
+            "服务仅在本机局域网开启，原件经明文 HTTP 传输；"
+            "请仅在受信任网络使用，用完请停止服务。",
+            surface,
+        )
+        self.lbl_idle_safety.setObjectName("MobilePrepSafety")
+        self.lbl_idle_safety.setWordWrap(True)
+        surface_layout.addWidget(self.lbl_idle_notice)
+        surface_layout.addWidget(self.lbl_idle_safety)
         self.btn_idle_network_diagnosis = make_button("手机连接排查", variant="ghost")
         self.btn_idle_network_diagnosis.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.btn_idle_network_diagnosis.clicked.connect(self._show_network_diagnosis)
@@ -545,12 +566,17 @@ class MobileUploadSessionPanel(QFrame):
         self.btn_start = make_button("启动手机上传", variant="primary")
         self.btn_start.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.btn_start.clicked.connect(lambda _checked=False: self.controller.start())
-        layout.addWidget(title); layout.addWidget(desc); layout.addWidget(self.lbl_idle_notice); layout.addWidget(self.lbl_idle_network)
-        layout.addWidget(self.lbl_idle_firewall)
-        layout.addWidget(self.btn_idle_network_diagnosis, 0, Qt.AlignLeft)
-        layout.addWidget(self.btn_idle_firewall_authorize, 0, Qt.AlignLeft)
-        layout.addWidget(self.btn_idle_dev_firewall_cleanup, 0, Qt.AlignLeft)
-        layout.addWidget(self.btn_start, 0, Qt.AlignLeft); layout.addStretch(1)
+        layout.addWidget(surface)
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(8)
+        actions.addWidget(self.btn_start)
+        actions.addWidget(self.btn_idle_firewall_authorize)
+        actions.addWidget(self.btn_idle_dev_firewall_cleanup)
+        actions.addWidget(self.btn_idle_network_diagnosis)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+        layout.addStretch(1)
         return page
 
     def _build_starting(self):

@@ -9,7 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QPoint, QRect
-from PySide6.QtWidgets import QApplication, QBoxLayout, QFormLayout, QLabel
+from PySide6.QtWidgets import QApplication, QBoxLayout, QFormLayout, QFrame, QLabel
 
 from scripts.invoice_fetch.gui.mobile_upload_session import (
     MobileUploadSessionController,
@@ -429,6 +429,12 @@ class MobileUploadFirewallUiTests(unittest.TestCase):
                 any("明文" in text for text in idle_texts),
                 idle_texts,
             )
+            self.assertEqual(panel.lbl_idle_safety.objectName(), "MobilePrepSafety")
+            self.assertIn("受信任网络", panel.lbl_idle_safety.text())
+            self.assertEqual(panel.lbl_idle_network.objectName(), "MobilePrepMeta")
+            surface = panel.idle_page.findChild(QFrame, "MobilePrepSurface")
+            self.assertIsNotNone(surface)
+            self.assertTrue(surface.isAncestorOf(panel.lbl_idle_network))
             self.activate(controller, panel)
             self.assertIn("明文", panel.lbl_lan_access_hint.text())
             self.assertIn("停止服务", panel.lbl_lan_access_hint.text())

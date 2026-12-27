@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..followup_state import format_failure_item
-from .ui_components import make_button
+from .dialog_shell import add_dialog_footer, apply_dialog_shell
+from .ui_components import make_badge, make_button
 
 
 class PendingIssuesDialog(QDialog):
@@ -39,12 +40,16 @@ class PendingIssuesDialog(QDialog):
 
         self.setWindowTitle("待处理事项")
         self.setModal(True)
-        self.resize(640, 460)
-        self.setMaximumSize(820, 620)
+        self.resize(680, 480)
+        self.setMaximumSize(820, 640)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(10)
+        apply_dialog_shell(
+            self,
+            root,
+            "待处理事项",
+            "按失败原因分组；重试不会清空已有发票记录。",
+        )
 
         total = sum(int(group.get("count", 0) or 0) for group in self._groups)
         self.lbl_summary = QLabel(
@@ -53,15 +58,17 @@ class PendingIssuesDialog(QDialog):
             else "当前没有待处理失败项。"
         )
         self.lbl_summary.setWordWrap(True)
-        self.lbl_summary.setProperty("class", "SectionHint")
+        self.lbl_summary.setProperty("class", "DialogSummary")
         root.addWidget(self.lbl_summary)
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self._scroll = scroll
         content = QWidget(scroll)
+        content.setProperty("class", "DialogScrollContent")
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(10)
@@ -69,67 +76,66 @@ class PendingIssuesDialog(QDialog):
         if not self._groups:
             empty = QLabel("邮箱同步和发票下载都正常。")
             empty.setWordWrap(True)
-            empty.setProperty("class", "SectionHint")
+            empty.setAlignment(Qt.AlignCenter)
+            empty.setProperty("class", "DialogEmptyState")
             content_layout.addWidget(empty)
         else:
             for group in self._groups:
                 content_layout.addWidget(self._build_group(group))
-        content_layout.addStretch(1)
+            content_layout.addStretch(1)
         scroll.setWidget(content)
         root.addWidget(scroll, 1)
 
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(8)
-        actions.addStretch(1)
+        self.btn_close = make_button("关闭", variant="secondary")
+        self.btn_close.clicked.connect(self.reject)
         self.btn_reauth = make_button("补授权码", variant="secondary")
         self.btn_reauth.clicked.connect(self._run_reauth)
         self.btn_retry = make_button("一键重试失败项", variant="primary")
         self.btn_retry.clicked.connect(self._run_retry)
-        self.btn_close = make_button("关闭", variant="secondary")
-        self.btn_close.clicked.connect(self.reject)
+        actions.addStretch(1)
+        actions.addWidget(self.btn_close)
         actions.addWidget(self.btn_reauth)
         actions.addWidget(self.btn_retry)
-        actions.addWidget(self.btn_close)
-        root.addLayout(actions)
+        add_dialog_footer(self, root, actions)
 
         self._refresh_actions()
 
     def _build_group(self, group: dict) -> QFrame:
         frame = QFrame(self)
         frame.setObjectName("PendingIssueGroup")
-        frame.setProperty("class", "WorkbenchCard")
         layout = QVBoxLayout(frame)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(4)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(6)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
         title = QLabel(f"{group.get('label', '待处理')}（{int(group.get('count', 0) or 0)}）", frame)
-        title.setProperty("class", "SectionTitle")
+        title.setProperty("class", "DialogGroupTitle")
         header.addWidget(title)
         header.addStretch(1)
         if not group.get("retryable"):
-            badge = QLabel("需要补授权码", frame)
-            badge.setProperty("class", "SectionHint")
+            badge = make_badge("需要补授权码", variant="warning")
             header.addWidget(badge)
         layout.addLayout(header)
 
         hint = QLabel(str(group.get("hint") or ""), frame)
         hint.setWordWrap(True)
-        hint.setProperty("class", "SectionHint")
+        hint.setProperty("class", "DialogHint")
         layout.addWidget(hint)
 
         items = list(group.get("items") or ())
         for item in items[:6]:
             line = QLabel(format_failure_item(item, account_names=self._account_names), frame)
             line.setWordWrap(True)
-            line.setProperty("class", "DetailValue")
+            line.setProperty("class", "DialogIssueItem")
             layout.addWidget(line)
         if len(items) > 6:
             more = QLabel(f"另有 {len(items) - 6} 项同原因待处理", frame)
-            more.setProperty("class", "SectionHint")
+            more.setProperty("class", "DialogHint")
             layout.addWidget(more)
         return frame
 
@@ -141,9 +147,16 @@ class PendingIssuesDialog(QDialog):
             if str(key).strip()
         })
         self._needs_reauth = any(not group.get("retryable") for group in self._groups)
-        self.btn_retry.setVisible(bool(self._retry_mailboxes))
-        self.btn_retry.setEnabled(bool(self._retry_mailboxes))
+        can_retry = bool(self._retry_mailboxes)
+        self.btn_retry.setVisible(can_retry)
+        self.btn_retry.setEnabled(can_retry)
         self.btn_reauth.setVisible(self._needs_reauth)
+        # Keep one clear primary action at the right edge of the footer.
+        reauth_variant = "secondary" if can_retry else "primary"
+        if self.btn_reauth.property("variant") != reauth_variant:
+            self.btn_reauth.setProperty("variant", reauth_variant)
+            self.btn_reauth.style().unpolish(self.btn_reauth)
+            self.btn_reauth.style().polish(self.btn_reauth)
 
     def _run_retry(self) -> None:
         keys = list(self._retry_mailboxes)

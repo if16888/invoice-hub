@@ -1,6 +1,7 @@
 """Editors for claim defaults and independent per-invoice reason overrides."""
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QVBoxLayout,
 )
@@ -47,10 +48,11 @@ class InvoiceReasonDialog(QDialog):
         apply_dialog_shell(self, layout, '当前发票事由', '选择继承报销组事由，或为当前发票单独填写。')
         default = QLabel('报销组事由：' + (inherited_reason or '未填写'))
         default.setWordWrap(True)
+        default.setProperty("class", "DialogSummary")
         layout.addWidget(default)
         self.inherit = QCheckBox('继承报销组事由')
         self.inherit.setChecked(invoice.get('custom_reason') is None)
-        layout.addWidget(self.inherit)
+        layout.addWidget(self.inherit, 0, Qt.AlignLeft)
         self.reason = QLineEdit(str(invoice.get('custom_reason') or ''))
         self.reason.setMaxLength(1000)
         self.reason.setPlaceholderText('单票事由；留空表示这张发票不填写事由')
