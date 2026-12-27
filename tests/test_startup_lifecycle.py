@@ -30,7 +30,7 @@ class StartupLifecycleOrderingTests(unittest.TestCase):
         self.assertIn("if not self._startup_first_paint_seen", source)
         self.assertIn("return super()._deferred_init()", source)
 
-    def test_first_paint_is_handled_and_timestamped_before_post_paint_load(self):
+    def test_first_paint_is_handled_and_timestamped_before_post_paint_work(self):
         source = inspect.getsource(
             startup_lifecycle.FirstPaintDeferredInvoiceReviewApp.event
         )
@@ -86,19 +86,34 @@ class StartupLifecycleOrderingTests(unittest.TestCase):
         queued_at = source.index("QTimer.singleShot(0, self._apply_workbench_metrics)")
         self.assertLess(immediate_at, queued_at)
 
-    def test_post_paint_launch_reflow_precedes_initial_data_load_and_warmup(self):
+    def test_launch_preparation_precedes_reveal_data_and_first_paint(self):
+        source = inspect.getsource(startup_lifecycle.reveal_startup_window)
+        prepare_at = source.index("_prepare_launch_workspace(window)")
+        load_at = source.index("InvoiceReviewApp._deferred_init(window)")
+        settle_at = source.index("window._settle_launch_page()")
+        show_at = source.index("window.show()")
+        enable_at = source.index("window.setUpdatesEnabled(previous_updates_enabled)")
+        repaint_at = source.index("window.repaint()")
+        close_at = source.index("splash.close()")
+        self.assertLess(prepare_at, load_at)
+        self.assertLess(load_at, settle_at)
+        self.assertLess(settle_at, show_at)
+        self.assertLess(show_at, enable_at)
+        self.assertLess(enable_at, repaint_at)
+        self.assertLess(repaint_at, close_at)
+
+    def test_post_paint_hook_only_warms_pages_after_preloaded_reveal(self):
         source = inspect.getsource(
             startup_lifecycle.FirstPaintDeferredInvoiceReviewApp._run_post_paint_deferred_init
         )
-        reflow_at = source.index("self._reflow_launch_page_after_first_paint()")
-        load_at = source.index("super()._deferred_init()")
+        loaded_at = source.index('if getattr(self, "_deferred_init_done", False):')
         warmup_at = source.index("self._schedule_startup_page_warmup()")
-        self.assertLess(reflow_at, load_at)
-        self.assertLess(load_at, warmup_at)
+        self.assertLess(loaded_at, warmup_at)
+        self.assertNotIn("super()._deferred_init()", source[:loaded_at])
 
     def test_launch_reflow_uses_metrics_and_review_width_controller(self):
         source = inspect.getsource(
-            startup_lifecycle.FirstPaintDeferredInvoiceReviewApp._reflow_launch_page_after_first_paint
+            startup_lifecycle.FirstPaintDeferredInvoiceReviewApp._settle_launch_page
         )
         self.assertIn("self._apply_workbench_metrics()", source)
         self.assertIn('getattr(self, "_review_detail_width_controller", None)', source)
@@ -152,7 +167,7 @@ class StartupLifecycleOrderingTests(unittest.TestCase):
         self.assertIn(class_name, build_source)
         self.assertIn(class_name, probe_source)
 
-    def test_export_migration_is_deferred_to_post_paint_init(self):
+    def test_export_migration_is_not_started_by_constructor_and_runs_with_initial_load(self):
         app_source = inspect.getsource(startup_lifecycle.InvoiceReviewApp.__init__)
         self.assertNotIn("self._start_export_migration()", app_source)
         deferred_source = inspect.getsource(startup_lifecycle.InvoiceReviewApp._deferred_init)
@@ -380,11 +395,33 @@ class StartupLazyPageIntegrationTests(unittest.TestCase):
             try:
                 window.resize(1700, 900)
                 startup_lifecycle.reveal_startup_window(window, splash=None)
+                # The very first visible frame is already the canonical review
+                # workbench: no legacy status colours, empty table placeholder
+                # or unpolished header icons before queued timers run.
+                self.assertTrue(window._startup_first_paint_seen)
+                self.assertTrue(window._deferred_init_done)
+                self.assertEqual(window.center_stack.currentIndex(), 1)
+                self.assertEqual(window.table.rowCount(), 1)
+                self.assertTrue(window.property("designBaselineV1Applied"))
+                self.assertTrue(window.review_page.property("reviewBaselinePipelineApplied"))
+                self.assertTrue(window.review_page.property("reviewHciPipelineApplied"))
+                self.assertEqual(window.workbench_nav.property("visualLanguage"), "design-v1.1")
+                header = window.table.horizontalHeader()
+                for column in range(window.table.columnCount()):
+                    self.assertFalse(window.table.horizontalHeaderItem(column).icon().isNull())
+                self.assertEqual(window.workbench_nav_buttons["review"].isChecked(), True)
+                self.assertEqual(window.statusBar().currentMessage(), "")
+                first_widths = [window.table.columnWidth(column) for column in range(window.table.columnCount())]
+                window._show_overlay_toolbar()
+                self.assertTrue(window.overlay_toolbar.isHidden())
                 for _ in range(6):
                     self.qt_app.processEvents()
 
-                self.assertTrue(window._startup_first_paint_seen)
                 self.assertIs(window.center_stack.currentWidget(), window.review_page)
+                self.assertEqual(
+                    [window.table.columnWidth(column) for column in range(window.table.columnCount())],
+                    first_widths,
+                )
                 usable = (
                     window.main_splitter.width()
                     - window.main_splitter.handleWidth() * (window.main_splitter.count() - 1)

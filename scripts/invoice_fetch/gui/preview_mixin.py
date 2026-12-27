@@ -319,6 +319,11 @@ class PreviewMixin:
         if hasattr(self, "overlay_hide_timer"):
             self.overlay_hide_timer.stop()
         if hasattr(self, "overlay_toolbar"):
+            if not getattr(self, "current_preview_docs", None):
+                # Hover/layout events must not revive zoom/print/actions in the
+                # empty preview state; those controls belong to a loaded file.
+                self.overlay_toolbar.hide()
+                return
             self._reposition_overlay_toolbar()
             self.overlay_toolbar.show()
             self.overlay_toolbar.raise_()

@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """Desktop startup lifecycle boundary.
 
-Keep the review workbench that is actually visible at launch on the first-paint
-critical path. Invoice/claim data loading and non-visible business pages stay
-outside that boundary. Hidden pages are then materialized one at a time during
-post-startup idle turns, or synchronously on first navigation if the user gets
-there first. This preserves fast first paint without making every first page
-switch pay the full widget-construction cost.
+Reveal the review workbench only after its visible styling, review/HCI layout
+passes, initial data and the first row selection have settled. The splash stays
+up during that preparation, so users never see the legacy pre-migration widgets
+or an empty-state frame for a populated database.
+
+Non-visible business pages remain lazy: they are materialized one at a time
+during idle turns after the first paint, or synchronously on first navigation
+if the user gets there first.
 """
 
 from __future__ import annotations
@@ -200,8 +202,8 @@ class FirstPaintDeferredInvoiceReviewApp(InvoiceReviewApp):
         # first navigation has the same geometry as a later native resize.
         QTimer.singleShot(0, self._apply_workbench_metrics)
 
-    def _reflow_launch_page_after_first_paint(self) -> None:
-        """Settle the launch page against the real shown-window geometry."""
+    def _settle_launch_page(self) -> None:
+        """Settle launch geometry and selection before the first visible paint."""
         self._apply_workbench_metrics()
         controller = getattr(self, "_review_detail_width_controller", None)
         if controller is not None:
@@ -280,8 +282,11 @@ class FirstPaintDeferredInvoiceReviewApp(InvoiceReviewApp):
         if getattr(self, "_shutdown_requested", False):
             return
         if getattr(self, "_deferred_init_done", False):
+            # Normal startup loaded the first page while the splash was still
+            # covering the hidden window. Only hidden-page warmup remains.
+            self._schedule_startup_page_warmup()
             return
-        self._reflow_launch_page_after_first_paint()
+        self._settle_launch_page()
         super()._deferred_init()
         self._schedule_startup_page_warmup()
 
@@ -295,16 +300,65 @@ def build_startup_window(db_path: Path, splash: StartupSplash | None):
     )
 
 
+def _prepare_launch_workspace(window: FirstPaintDeferredInvoiceReviewApp) -> None:
+    """Apply every visible review transformation while the window is hidden."""
+    if window.property("startupSurfacePrepared"):
+        return
+    from .page_layouts import apply_sidebar_visual_language
+    from .review_layout import apply_review_baseline_pipeline, apply_review_hci_pipeline
+    from .styles import apply_global_design_baseline
+
+    page = window.review_page
+    apply_global_design_baseline(page)
+    apply_sidebar_visual_language(window)
+    apply_review_baseline_pipeline(page)
+    apply_review_hci_pipeline(page)
+    window.setProperty("startupSurfacePrepared", True)
+
+
 def reveal_startup_window(
     window: FirstPaintDeferredInvoiceReviewApp,
     splash: StartupSplash | None,
 ) -> None:
-    """Reveal the real review workbench before invoice/claim data loading."""
+    """Paint one settled launch page; never expose legacy or empty pre-init UI."""
     # InvoiceReviewApp historically kept the window hidden until
     # ``_deferred_init`` finished. This startup boundary owns visibility now.
     window._show_after_deferred_init = False
     window.splash = None
-    window.show()
+    previous_updates_enabled = window.updatesEnabled()
+    try:
+        if not window.property("startupSurfacePrepared"):
+            window.setUpdatesEnabled(False)
+            _prepare_launch_workspace(window)
+            if splash is not None:
+                splash.show_message("正在准备审核工作台...", 75)
+            if not getattr(window, "_deferred_init_done", False):
+                # Load the first page synchronously while hidden. The legacy
+                # override above continues to block implicit loading, so this
+                # explicit call owns the reveal boundary.
+                InvoiceReviewApp._deferred_init(window)
+            window._settle_launch_page()
+            for _ in range(3):
+                QApplication.processEvents()
+            # Show with painting suppressed so native geometry can settle.
+            window.show()
+            for _ in range(3):
+                QApplication.processEvents()
+            window._settle_launch_page()
+            for _ in range(3):
+                QApplication.processEvents()
+        elif not window.isVisible():
+            window.show()
+    except Exception:
+        window.setUpdatesEnabled(previous_updates_enabled)
+        raise
+
+    # Re-enable painting only after layout/selection have converged, then force
+    # that final frame before dismissing the splash.
+    window.setUpdatesEnabled(previous_updates_enabled)
+    QApplication.processEvents()
+    window.repaint()
+    QApplication.processEvents()
     if splash is not None:
         splash.close()
 

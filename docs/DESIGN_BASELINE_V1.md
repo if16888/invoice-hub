@@ -146,6 +146,13 @@ Desktop primary buttons use content width, not full-page width.
   error, search, full-screen preview) must not act on hidden review widgets
   from another page. Continuous review advertises and dispatches the same
   guarded current-invoice shortcuts as the normal review workspace.
+- The launch-visible page is never painted in a pre-migration state. Keep the
+  splash covering construction, apply the canonical stylesheet and complete
+  review/HCI layout passes, load the initial page, and settle selection and
+  responsive geometry before revealing the window. Hidden business pages stay
+  lazy, but the first visible frame must match the settled review workspace:
+  no colored legacy status outlines, empty-table placeholder for existing
+  records, clipped headers, or transient empty-preview controls.
 
 ### Review protocol
 

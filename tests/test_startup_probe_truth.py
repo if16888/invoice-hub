@@ -108,6 +108,7 @@ class StartupProbeExecutionBoundaryTests(unittest.TestCase):
         self.assertIn("FirstPaintDeferredInvoiceReviewApp", source)
         self.assertIn("startup_probe=False", source)
         self.assertIn("session.start()", source)
+        self.assertIn("session.arm_after_reveal()", source)
         self.assertIn("app.exec()", source)
 
     def test_paint_is_confirmed_after_event_filter_returns(self):
