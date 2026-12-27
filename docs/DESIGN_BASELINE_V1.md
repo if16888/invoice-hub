@@ -110,6 +110,26 @@ Desktop primary buttons use content width, not full-page width.
 - In a zero-work state, onboarding owns the single primary emphasis. A header
   link to the empty destination stays available as a secondary action.
 
+### Modern surface expression
+
+- Page onboarding explains one task in a calm hierarchy: a short title, concise
+  benefit, quiet metadata and one prominent primary action. Do not present a
+  wall of dense explanatory lines followed by a vertical stack of buttons.
+- Task dialogs use the shared desktop shell: page-colored backdrop, one clear
+  title and concise hint, white rounded surfaces for forms and data, and a
+  footer with secondary actions before the single primary action.
+- Dialog data lists are presentation tables, not spreadsheet grids. Use no
+  vertical grid lines, comfortable row height, strong-enough card borders,
+  soft blue row selection and a dedicated empty-state panel instead of an
+  unexplained blank table. Destructive choices retain the outlined danger
+  treatment; non-destructive confirmation is the primary decision.
+- Status panels inside dialogs are short callouts with a tinted semantic
+  surface. Long reports use a quiet inset reader surface, not another form
+  field. Pending-work dialogs group causes into scannable cards with badges.
+- Dynamic dialog properties are applied to the complete widget tree before
+  first paint. Repolish existing descendants after assigning the shared
+  `dialogStyle`, so styles created before the property are not left behind.
+
 ### Review protocol
 
 Inspecting only the changed component or an empty first-run page is not enough.

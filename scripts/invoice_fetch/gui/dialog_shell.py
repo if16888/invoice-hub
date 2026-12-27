@@ -29,6 +29,13 @@ def prepare_dialog(dialog) -> None:
         maximum_width, maximum_height = max(240, available.width() - 32), max(240, available.height() - 48)
         dialog.setMinimumSize(min(dialog.minimumWidth(), maximum_width), min(dialog.minimumHeight(), maximum_height))
         dialog.setMaximumSize(maximum_width, maximum_height)
+    # Dynamic properties (notably dialogStyle="desktop") are usually assigned
+    # after child controls were constructed and first polished. Re-evaluate
+    # the existing tree so the shared modern dialog rules actually style
+    # inputs, checkboxes, tables and footer actions created before this call.
+    for widget in (dialog, *dialog.findChildren(QWidget)):
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
 
 
 def style_dialog_buttons(buttons: QDialogButtonBox, *, default_action=False) -> None:

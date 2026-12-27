@@ -32,11 +32,21 @@ class DuplicateReviewGuiTests(unittest.TestCase):
         dialog = DuplicateReviewDialog(self.window.db, self.window, opened.append, lambda: True)
         self.addCleanup(dialog.close)
         self.assertEqual(dialog.table.rowCount(), 1)
+        self.assertEqual(dialog.table.objectName(), "DialogDataTable")
+        self.assertFalse(dialog.table.showGrid())
+        self.assertEqual(dialog.table.verticalHeader().defaultSectionSize(), 38)
+        self.assertEqual(
+            [button.property("variant") for button in dialog.resolve_buttons],
+            ["primary", "danger"],
+        )
+        self.assertTrue(dialog.result_panel.isHidden())
         dialog._open('invoice_id')
         dialog._open('reference_id')
         self.assertEqual(set(opened), set(self.invoice_ids))
         dialog._resolve('duplicate')
         self.assertEqual(dialog.table.rowCount(), 0)
+        self.assertFalse(dialog.result_panel.isHidden())
+        self.assertIn("已标记重复", dialog.result_label.text())
         for invoice in self.invoice_ids:
             self.assertEqual(self.window.db.get_invoice(invoice)['review_status'], 'to_review')
         dialog.filter.setCurrentIndex(dialog.filter.findData('duplicate'))

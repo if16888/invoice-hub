@@ -618,7 +618,7 @@ class _ImportOutcomeDetailsDialog(QDialog):
 
         summary = QLabel(summary_text, self)
         summary.setWordWrap(True)
-        summary.setProperty("class", "SectionHint")
+        summary.setProperty("class", "DialogSummary")
         layout.addWidget(summary)
 
         self.details = QPlainTextEdit(self)

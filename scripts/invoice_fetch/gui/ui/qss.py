@@ -669,8 +669,8 @@ def build_qss() -> str:
         alternate-background-color: {Theme.BG_SUBTLE};
     }}
     QDialog[dialogStyle="desktop"] QPlainTextEdit {{
-        background: {Theme.BG_CARD}; color: {Theme.TEXT_MAIN}; border: 1px solid {Theme.BORDER};
-        border-radius: {Theme.RADIUS_CONTROL}px; padding: 10px;
+        background: {Theme.BG_SUBTLE}; color: {Theme.TEXT_MAIN}; border: 1px solid {Theme.BORDER};
+        border-radius: {Theme.RADIUS_CONTROL}px; padding: 14px;
     }}
     QDialog[dialogStyle="desktop"] QCheckBox::indicator,
     QDialog[dialogStyle="desktop"] QTableWidget::indicator,
@@ -709,4 +709,95 @@ def build_qss() -> str:
         background: {Theme.BG_CARD}; color: {Theme.TEXT_MAIN};
         selection-background-color: {Theme.BLUE}; selection-color: {Theme.TEXT_ON_ACCENT};
     }}
+
+    /* --------------------------------------------------------------------- */
+    /* Modern task dialogs: calm cards, soft selection, content-led hierarchy */
+    /* --------------------------------------------------------------------- */
+    QLabel[class="DialogSummary"] {{
+        color: {Theme.TEXT_MAIN}; font-size: {Theme.TYPE_BODY}px; font-weight: 600;
+        background-color: {Theme.BG_SUBTLE}; border: 1px solid {Theme.BORDER};
+        border-radius: {Theme.RADIUS_CONTROL}px; padding: 10px 12px;
+    }}
+    QLabel[class="DialogEmptyState"] {{
+        color: {Theme.TEXT_SUB}; font-size: {Theme.TYPE_BODY}px;
+        background-color: {Theme.BG_SUBTLE}; border: 1px dashed {Theme.BORDER_STRONG};
+        border-radius: {Theme.RADIUS_CONTROL}px; padding: 24px;
+    }}
+    QLabel[class="DialogStatusText"] {{ color: {Theme.TEXT_SUB}; font-size: {Theme.TYPE_SECONDARY}px; }}
+    QDialog[dialogStyle="desktop"] QLabel[class="DialogFieldLabel"] {{
+        color: {Theme.TEXT_SUB}; font-size: {Theme.TYPE_SECONDARY}px; font-weight: 500;
+    }}
+    QDialog[dialogStyle="desktop"] QLabel[class="DialogGroupTitle"] {{
+        color: {Theme.TEXT_MAIN}; font-size: {Theme.TYPE_SECTION_TITLE}px; font-weight: 600;
+    }}
+    QDialog[dialogStyle="desktop"] QLabel[class="DialogIssueItem"] {{
+        color: {Theme.TEXT_SUB}; font-size: {Theme.TYPE_SECONDARY}px;
+    }}
+    QDialog[dialogStyle="desktop"] QWidget[class="DialogScrollContent"] {{ background: transparent; }}
+    QDialog[dialogStyle="desktop"] QFrame#PendingIssueGroup {{
+        background-color: {Theme.BG_CARD}; border: 1px solid {Theme.BORDER};
+        border-radius: {Theme.RADIUS_CONTROL}px;
+    }}
+    QFrame#DialogStatusBanner {{
+        background-color: {Theme.BLUE_BG}; border: 1px solid {Theme.BLUE_BORDER};
+        border-radius: {Theme.RADIUS_CONTROL}px;
+    }}
+    QFrame#DialogStatusBanner QLabel {{ background: transparent; border: none; }}
+    QDialog[dialogStyle="desktop"] QTableWidget#DialogDataTable {{
+        background-color: {Theme.BG_CARD};
+        alternate-background-color: {Theme.BG_CARD};
+        border: 1px solid {Theme.BORDER_STRONG};
+        border-radius: {Theme.RADIUS_CONTROL}px;
+        gridline-color: transparent;
+        outline: 0;
+        font-size: {Theme.TYPE_BODY}px;
+        selection-background-color: {Theme.BLUE_BORDER};
+        selection-color: {Theme.TEXT_MAIN};
+    }}
+    QDialog[dialogStyle="desktop"] QTableWidget#DialogDataTable::item {{
+        padding: 0 10px; border: none;
+    }}
+    QDialog[dialogStyle="desktop"] QTableWidget#DialogDataTable::item:selected,
+    QDialog[dialogStyle="desktop"] QTableWidget#DialogDataTable::item:selected:active,
+    QDialog[dialogStyle="desktop"] QTableWidget#DialogDataTable::item:selected:!active {{
+        background-color: {Theme.BLUE_BORDER}; color: {Theme.TEXT_MAIN};
+    }}
+    QDialog[dialogStyle="desktop"] QTableWidget#DialogDataTable::item:hover {{
+        background-color: {Theme.BG_SUBTLE};
+    }}
+    QDialog[dialogStyle="desktop"] QTableWidget#DialogDataTable::item:selected:hover {{
+        background-color: {Theme.BLUE_BORDER}; color: {Theme.TEXT_MAIN};
+    }}
+    QDialog[dialogStyle="desktop"] QTableWidget#DialogDataTable::item:focus {{
+        border: none;
+    }}
+    QDialog[dialogStyle="desktop"] QTableWidget#DialogDataTable QHeaderView::section {{
+        background-color: {Theme.BG_SUBTLE}; color: {Theme.TEXT_SUB};
+        border: none; border-bottom: 1px solid {Theme.BORDER_STRONG};
+        padding: 8px 10px; font-weight: 600; font-size: {Theme.TYPE_SECONDARY}px;
+    }}
+
+    /* --------------------------------------------------------------------- */
+    /* Mobile upload: task-first onboarding instead of a dense help paragraph */
+    /* --------------------------------------------------------------------- */
+    QFrame#MobilePrepSurface {{
+        background-color: {Theme.BG_SUBTLE}; border: 1px solid {Theme.BORDER};
+        border-radius: {Theme.RADIUS_CONTROL}px;
+    }}
+    QFrame#MobilePrepSurface QLabel {{ background: transparent; border: none; }}
+    QLabel#MobilePrepHeading {{ color: {Theme.TEXT_MAIN}; font-size: {Theme.TYPE_SECTION_TITLE}px; font-weight: 600; }}
+    QLabel#MobilePrepBody {{ color: {Theme.TEXT_SUB}; font-size: {Theme.TYPE_SECONDARY}px; }}
+    QLabel#MobilePrepMeta {{ color: {Theme.TEXT_SUB}; font-size: {Theme.TYPE_SECONDARY}px; }}
+    QFrame#MobilePrepSurface QWidget#MobilePrepSafety {{
+        color: {Theme.ORANGE_TEXT}; background-color: {Theme.ORANGE_BG};
+        border: 1px solid {Theme.ORANGE_BORDER}; border-radius: {Theme.RADIUS_CONTROL}px;
+        padding: 8px 10px; font-size: {Theme.TYPE_SECONDARY}px;
+    }}
+    QFrame#MobilePrepFact {{
+        background-color: {Theme.BG_CARD}; border: 1px solid {Theme.BORDER};
+        border-radius: {Theme.RADIUS_CONTROL}px;
+    }}
+    QFrame#MobilePrepFact QLabel {{ background: transparent; border: none; }}
+    QLabel#MobilePrepFactValue {{ color: {Theme.TEXT_MAIN}; font-size: {Theme.TYPE_BODY}px; font-weight: 600; }}
+    QLabel#MobilePrepFactLabel {{ color: {Theme.TEXT_HINT}; font-size: {Theme.TYPE_SECONDARY}px; }}
     """
