@@ -554,9 +554,10 @@ class GuiColumnFilterTests(unittest.TestCase):
         ])
         window.resize(1440, 900)
         window.show()
-        # Column widths are applied by the deferred native layout pass. Give
-        # slower CI runners time to settle before measuring font metrics.
-        for _ in range(50):
+        # Exercise the full-width column contract explicitly: hosted runners
+        # may not give a shown top-level window real screen geometry.
+        window.table.setFixedWidth(1000)
+        for _ in range(10):
             self.app.processEvents()
             if window.table.columnWidth(1) >= 80:
                 break
