@@ -701,19 +701,19 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-            "to_review": ("◷ 待审核", "review"),
+            "to_review": ("待审核", "review"),
 
 
 
-            "approved": ("✓ 已通过", "approved"),
+            "approved": ("已通过", "approved"),
 
 
 
-            "ignored": ("− 已忽略", "ignored"),
+            "ignored": ("已忽略", "ignored"),
 
 
 
-            "error": ("! 异常", "error"),
+            "error": ("异常", "error"),
 
 
 
@@ -2562,6 +2562,11 @@ class InvoiceDetailPanel(QWidget):
 
         self.lbl_sum_status.setProperty("class", "StatusBadge")
         self.lbl_sum_status.setProperty("surface", "detail")
+        # The amount row is taller than a compact status pill. A Preferred
+        # vertical policy stretches only this badge to the row height, which
+        # makes a read-only status look like a large outlined button. Keep the
+        # badge at its intrinsic compact size, matching other status surfaces.
+        self.lbl_sum_status.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
 
 
@@ -2830,9 +2835,9 @@ class InvoiceDetailPanel(QWidget):
 
 
 
-        # The approve button keeps the larger stretch share so the row
-        # stays balanced at compact panel widths.
-        self.inline_review_layout.addWidget(self.btn_app, 2)
+        # Equal-length peer decisions share width; the primary variant
+        # communicates priority without making the button look oversized.
+        self.inline_review_layout.addWidget(self.btn_app, 1)
 
 
 
@@ -2960,9 +2965,8 @@ class InvoiceDetailPanel(QWidget):
 
 
         # Keep the three primary review actions on one row at compact widths.
-        # The approve button carries the longest label, so it takes double
-        # share of any extra width (equal shares clipped its text).
-        self.inline_review_layout.setStretch(0, 2)
+        # Equal labels get equal widths; the primary variant marks priority.
+        self.inline_review_layout.setStretch(0, 1)
         self.inline_review_layout.setStretch(1, 1)
         self.inline_review_layout.setStretch(2, 1)
 

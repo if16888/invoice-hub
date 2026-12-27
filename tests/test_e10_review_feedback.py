@@ -22,19 +22,38 @@ class ReviewFeedbackPolishTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_review_and_data_badges_include_semantic_color_and_icon(self):
+    def test_review_and_data_badges_use_semantic_color_without_text_prefixes(self):
         for badge_map in (REVIEW_STATUS_BADGES, DATA_STATUS_BADGES):
             for badge in badge_map.values():
-                self.assertTrue(badge["icon"])
+                self.assertNotIn("icon", badge)
                 self.assertTrue(badge["fill"].startswith("#"))
                 self.assertTrue(badge["stroke"].startswith("#"))
+                self.assertTrue(badge["text"].startswith("#"))
 
-    def test_approval_status_has_icon_and_short_feedback_pulse(self):
+    def test_detail_status_badges_use_plain_text(self):
+        with tempfile.TemporaryDirectory() as td:
+            window = InvoiceReviewApp(Path(td) / "status-badges.db")
+            try:
+                expected = {
+                    "to_review": "待审核",
+                    "approved": "已通过",
+                    "ignored": "已忽略",
+                    "error": "异常",
+                }
+                for status, label in expected.items():
+                    with self.subTest(status=status):
+                        window._detail_panel._update_status_badge(status)
+                        self.assertEqual(window.lbl_sum_status.text(), label)
+            finally:
+                window.close()
+                self.app.processEvents()
+
+    def test_approval_status_has_plain_text_and_short_feedback_pulse(self):
         with tempfile.TemporaryDirectory() as td:
             window = InvoiceReviewApp(Path(td) / "feedback.db")
             try:
                 window._detail_panel._update_status_badge("approved")
-                self.assertEqual(window.lbl_sum_status.text(), "✓ 已通过")
+                self.assertEqual(window.lbl_sum_status.text(), "已通过")
 
                 # Force normal motion regardless of the Windows runner's
                 # accessibility preferences. The product pulse contract is 150ms.

@@ -1244,7 +1244,7 @@ def _migrate_ai_page(window) -> None:
     shell.addWidget(surface, 1, Qt.AlignTop)
     layout.addLayout(shell)
 
-    empty_action = make_button("配置 AI", variant="primary", min_width=120)
+    empty_action = make_button("配置 AI", variant="primary")
     empty_action.clicked.connect(window._open_edit_ai_profile_dialog)
     empty_state.set_action(empty_action)
 

@@ -82,6 +82,50 @@ Do not solve clipping by shrinking body text below the baseline.
 Content height follows content. Large empty cards are prohibited.
 Desktop primary buttons use content width, not full-page width.
 
+### Actions and statuses
+
+- One visual primary action per decision group. Use the primary fill and
+  typography to communicate priority, not an extra-wide button.
+- Peer actions in the same decision row share the same height and equal width
+  when their labels are of comparable length. Equal two-character choices such
+  as 通过 / 忽略 / 异常 must read as one balanced group.
+- Standalone actions use their content width. A vertically stacked action
+  column or a single primary call-to-action inside a narrow card may span that
+  column, but a secondary shortcut must not stretch across an entire card.
+- Status text is plain language reinforced by semantic color. Do not prepend
+  decorative punctuation such as `!`, `×`, `✓` or `●` to a status badge or
+  label; use a real icon slot only when the icon has its own functional or
+  accessible meaning.
+- A bordered or filled chip is an interactive affordance. Configuration values
+  such as an account's scan range must open the owning editor when clicked;
+  read-only metadata must not borrow a button-like treatment.
+- Badge columns reserve enough width for the longest supported label after
+  internal padding at every supported DPI. Never solve clipping by reducing
+  text below the type baseline.
+- A compact status badge keeps its intrinsic height inside a taller row. Never
+  stretch a read-only badge vertically until it resembles an outlined button.
+- Each user action has one canonical visible control. Compatibility aliases may
+  remain in code, but they must update that same control rather than expose a
+  second button with the same effect.
+- In a zero-work state, onboarding owns the single primary emphasis. A header
+  link to the empty destination stays available as a secondary action.
+
+### Review protocol
+
+Inspecting only the changed component or an empty first-run page is not enough.
+
+1. Enumerate each page across empty, populated, in-progress, completed,
+   failed/cancelled, and compact-width states that the page can actually show.
+2. Render native, settled screenshots and inspect every visible control. Wait
+   for asynchronous previews and layout repaints before judging geometry.
+3. Compare every control with its visible peers: size versus content, height,
+   semantic variant, single-primary hierarchy, and duplicate effects.
+4. Exercise apparent affordances. A pointer, hover state, colored chip, or
+   button-like outline creates a click contract; keyboard and test paths must
+   prove that the same action works from the owning context.
+5. Turn each finding into a geometry, hierarchy, or interaction assertion so
+   the existing suite could not have passed with that state broken.
+
 ## Page archetypes
 
 - **Dashboard**: centered, maximum width 1360px.

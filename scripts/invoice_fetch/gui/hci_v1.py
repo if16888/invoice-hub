@@ -446,6 +446,13 @@ def _sync_dashboard_hci(window, metrics=None) -> None:
     if button is not None:
         count = counts["to_review"]
         button.setText("继续审核" if count else "查看审核工作台")
+        # With no pending review work the empty onboarding action ("开始导入")
+        # owns the page's primary emphasis; this header link stays available
+        # as a secondary route to the workbench.
+        variant = "primary" if count else "secondary"
+        if button.property("variant") != variant:
+            button.setProperty("variant", variant)
+            _repolish(button)
         button.setEnabled(True)
 
     badge = getattr(window, "lbl_hci_task_total", None)
@@ -684,7 +691,9 @@ def apply_dashboard_hci_v1(page: QWidget | None) -> None:
             export_hint.hide()
         btn_claims = make_button("查看报销组", variant="secondary")
         btn_claims.clicked.connect(lambda: window._switch_main_page("export"))
-        right_card.body_layout.addWidget(btn_claims)
+        # Keep this secondary shortcut content-sized like the other dashboard
+        # actions instead of letting the vertical card stretch it edge-to-edge.
+        right_card.body_layout.addWidget(btn_claims, 0, Qt.AlignLeft)
         window.btn_hci_open_claims = btn_claims
 
     activity = getattr(window, "overview_activity_card", None)
@@ -1216,13 +1225,25 @@ def apply_import_hci_v1(page: QWidget | None) -> None:
     if recent is not None:
         recent.set_title("本次运行")
         recent.set_hint("同步结束后会说明检查范围、找到多少票据，以及下一步可以做什么。")
+        legacy_review = getattr(window, "btn_import_recent_review", None)
+        legacy_visible = bool(legacy_review is not None and not legacy_review.isHidden())
+        legacy_text = legacy_review.text() if legacy_review is not None else "去审核"
+        legacy_enabled = legacy_review.isEnabled() if legacy_review is not None else True
+        if legacy_review is not None:
+            # The pre-HCI page built a second CTA for the same batch review
+            # action. Keep one visible control; alias the legacy attribute so
+            # existing refresh paths update the canonical button.
+            legacy_review.hide()
         review_result = make_button("去审核", variant="primary")
         review_result.clicked.connect(
             lambda: _switch_to_review(window, TO_REVIEW, continuous=True)
         )
-        review_result.hide()
+        review_result.setText(legacy_text)
+        review_result.setEnabled(legacy_enabled)
+        review_result.setVisible(legacy_visible)
         recent.body_layout.addWidget(review_result, 0, Qt.AlignRight)
         window.btn_hci_import_review_result = review_result
+        window.btn_import_recent_review = review_result
 
     _install_import_label_refresh(window)
 
@@ -1567,7 +1588,7 @@ def _render_scan_active(window, stage: str | None = None, elapsed: float | None 
         elapsed = _scan_elapsed(window)
     _set_scan_status_label(
         window,
-        f"● 正在同步\n当前阶段：{stage_label}\n已运行 {_format_scan_elapsed(elapsed)}",
+        f"正在同步\n当前阶段：{stage_label}\n已运行 {_format_scan_elapsed(elapsed)}",
     )
 
 
@@ -1594,13 +1615,13 @@ def _render_scan_terminal(
         classified = int(summary.get("classified_invoice") or 0)
         failed = _scan_failure_count(summary)
         text = (
-            "✓ 同步完成\n"
+            "同步完成\n"
             f"检查邮件 {scanned} 封 · 识别发票候选 {classified} · 失败 {failed} 项\n"
             f"已运行 {elapsed_text}"
         )
         recent = getattr(window, "import_mail_recent_card", None)
         if recent is not None:
-            recent.set_title("✓ 同步完成")
+            recent.set_title("同步完成")
             recent.set_hint("本次同步结果按行展示检查、候选、新增、恢复、重复和失败数量。")
     elif terminal == "cancelled":
         counts = getattr(window, "_scan_stage_counts", {}) or {}
@@ -1618,10 +1639,10 @@ def _render_scan_terminal(
             "处理扫描任务",
         )
         safe_reason = str(reason or "请查看错误提示或失败明细。").strip()[:160]
-        text = f"× 同步失败\n阶段：{stage_label}\n原因：{safe_reason}\n已运行 {elapsed_text}"
+        text = f"同步失败\n阶段：{stage_label}\n原因：{safe_reason}\n已运行 {elapsed_text}"
         recent = getattr(window, "import_mail_recent_card", None)
         if recent is not None:
-            recent.set_title("× 同步失败")
+            recent.set_title("同步失败")
             recent.set_hint("同步失败；请查看结果明细和错误提示。")
 
     window._hci_scan_presentation_state = terminal
@@ -1970,7 +1991,7 @@ def _sync_incremental_result(window, res: dict) -> None:
 
     recent = getattr(window, "import_mail_recent_card", None)
     if recent is not None:
-        recent.set_title("✓ 同步完成")
+        recent.set_title("同步完成")
         recent.set_hint("本次同步结果按行展示检查、候选、新增、恢复、重复和失败数量。")
 
     activity = None

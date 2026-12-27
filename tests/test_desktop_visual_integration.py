@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QSizePolicy
 
 from scripts.invoice_fetch.db import InvoiceDB
 from scripts.invoice_fetch.gui.app import InvoiceReviewApp
@@ -249,6 +249,25 @@ class DesktopVisualIntegrationTests(unittest.TestCase):
             self.assertEqual(error.text(), "0")
             self.assertEqual(error.palette().color(QPalette.WindowText), QColor(DESIGN_V1_COLORS["muted"]))
             self.assertGreater(window.overview_content_host.width(), window.overview_page.width() * 0.85)
+            claims_button = window.btn_hci_open_claims
+            self.assertEqual(claims_button.text(), "查看报销组")
+            self.assertLessEqual(claims_button.width(), claims_button.sizeHint().width() + 2)
+            self.assertLess(claims_button.width(), claims_button.parentWidget().width() // 2)
+            pending_ids = tuple(
+                int(invoice["id"])
+                for invoice in window.db.list_invoices(status="to_review", limit=10)
+            )
+            window._record_import_activity(
+                "邮箱扫描", added=len(pending_ids),
+                new_invoice_ids=pending_ids, review_invoice_ids=pending_ids,
+            )
+            window._refresh_overview_page()
+            self.settle()
+            new_review_button = window.btn_overview_new_review
+            self.assertTrue(new_review_button.isVisible())
+            self.assertEqual(new_review_button.text(), "处理新增 1 张")
+            self.assertLessEqual(new_review_button.width(), new_review_button.sizeHint().width() + 2)
+            self.assertLess(new_review_button.width(), new_review_button.parentWidget().width() // 2)
             card = window.hci_dashboard_task_cards["to_review"]
             card.setFocus()
             self.settle()
@@ -340,6 +359,20 @@ class DesktopVisualIntegrationTests(unittest.TestCase):
                 target = window.settings_tabs.widget(index)
                 window.settings_tabs.setCurrentIndex(index)
                 self.assertIs(window.settings_tabs.currentWidget(), target)
+            window.settings_tabs.setCurrentIndex(1)
+            self.settle()
+            ai_action = window.btn_settings_ai_empty_add
+            self.assertTrue(ai_action.isVisible())
+            self.assertEqual(ai_action.property("variant"), "primary")
+            self.assertLessEqual(ai_action.width(), ai_action.sizeHint().width() + 2)
+            window.settings_tabs.setCurrentIndex(4)
+            self.settle()
+            create_backup = window.btn_create_complete_backup
+            restore_backup = window.btn_restore_complete_backup
+            self.assertTrue(create_backup.isVisible())
+            self.assertTrue(restore_backup.isVisible())
+            self.assertEqual(restore_backup.height(), create_backup.height())
+            self.assertEqual(restore_backup.property("tone"), "danger")
             window._switch_main_page("review")
             self.settle()
             window._show_overlay_toolbar()
@@ -359,10 +392,26 @@ class DesktopVisualIntegrationTests(unittest.TestCase):
             window._switch_main_page("review")
             self.settle()
             row = window._detail_panel.btn_app.parentWidget()
-            for button in (window._detail_panel.btn_app, window._detail_panel.btn_ign,
-                           window._detail_panel.btn_err):
+            decision_buttons = (
+                window._detail_panel.btn_app,
+                window._detail_panel.btn_ign,
+                window._detail_panel.btn_err,
+            )
+            for button in decision_buttons:
                 self.assertLessEqual(button.minimumHeight(), button.maximumHeight())
                 self.assertTrue(row.rect().contains(button.geometry()))
+            widths = [button.width() for button in decision_buttons]
+            self.assertLessEqual(
+                max(widths) - min(widths),
+                1,
+                f"Equal-length review decisions must share width, got {widths}",
+            )
+            status_badge = window._detail_panel.lbl_sum_status
+            self.assertTrue(status_badge.isVisible())
+            self.assertEqual(status_badge.sizePolicy().verticalPolicy(), QSizePolicy.Fixed)
+            self.assertLessEqual(status_badge.height(), status_badge.sizeHint().height() + 1)
+            action_layout = window.review_action_row.layout()
+            self.assertEqual([action_layout.stretch(i) for i in range(3)], [1, 1, 1])
             with patch("scripts.invoice_fetch.gui.app.motion_duration", return_value=150):
                 window._animate_approval_feedback()
             with patch("scripts.invoice_fetch.gui.app.motion_duration", return_value=0):

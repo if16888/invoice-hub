@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
 
 from scripts.invoice_fetch.db import InvoiceDB
 
@@ -504,7 +505,7 @@ class GuiColumnFilterTests(unittest.TestCase):
 
         expected_min_widths = {
             0: 68,
-            1: 62,
+            1: 80,
             2: 86,
             3: 120,
             4: 160,
@@ -537,6 +538,60 @@ class GuiColumnFilterTests(unittest.TestCase):
             text_width + 10,
             f"Column 5 width ({column_width}) is not enough for label width ({text_width}) plus padding",
         )
+
+    def test_status_badges_show_full_plain_text_without_punctuation_prefixes(self):
+        from PySide6.QtGui import QFontMetrics
+
+        from scripts.invoice_fetch.gui.app import (
+            DATA_STATUS_BADGES,
+            REVIEW_STATUS_BADGES,
+            TABLE_BADGE_ROLE,
+        )
+
+        window = self._make_window([
+            {"invoice_number": "BADGE-MISSING", "attachment_path": ""},
+            {"invoice_number": "BADGE-ERROR", "review_status": "error"},
+        ])
+        window.resize(1440, 900)
+        window.show()
+        # Exercise the full-width column contract explicitly: hosted runners
+        # may not give a shown top-level window real screen geometry.
+        window.table.setFixedWidth(1000)
+        for _ in range(10):
+            self.app.processEvents()
+            if window.table.columnWidth(1) >= 80:
+                break
+            QTest.qWait(20)
+        self.assertGreaterEqual(window.table.columnWidth(1), 80)
+
+        rows = {
+            window.table.item(row, 5).text(): row
+            for row in range(window.table.rowCount())
+        }
+        missing = window.table.item(rows["BADGE-MISSING"], 1)
+        abnormal = window.table.item(rows["BADGE-ERROR"], 0)
+        self.assertEqual(missing.text(), "缺原件")
+        self.assertEqual(abnormal.text(), "异常")
+        for item in (missing, abnormal):
+            badge = item.data(TABLE_BADGE_ROLE)
+            self.assertEqual(set(badge), {"fill", "stroke", "text"})
+        for badges in (DATA_STATUS_BADGES, REVIEW_STATUS_BADGES):
+            for badge in badges.values():
+                self.assertNotIn("icon", badge)
+
+        # The delegate reserves 7px around the pill and 6px inside each side
+        # before drawing the label. Three-character data statuses must fit.
+        badge_font = window.table.font()
+        badge_font.setBold(True)
+        base_point_size = badge_font.pointSize()
+        badge_font.setPointSize(max(8, base_point_size - 1) if base_point_size > 0 else 8)
+        metrics = QFontMetrics(badge_font)
+        for label in ("待补全", "缺原件", "缺证明", "未识别"):
+            self.assertGreaterEqual(
+                window.table.columnWidth(1) - 26,
+                metrics.horizontalAdvance(label),
+                f"Column 1 cannot display the full {label!r} badge",
+            )
 
 
 if __name__ == "__main__":

@@ -975,12 +975,10 @@ def _rebuild_review_actions(window) -> None:
     row_layout.setSpacing(6)
 
     # Decisions must be visible together. A stacked primary action wastes a
-    # full row and separates the three mutually-exclusive choices.
-    # The row's total sizeHint width exceeds the narrowest panel widths, so
-    # the deficit used to land on the widest button and clip its label at
-    # both edges. Uniform 12px type in this row (vs 13px app-wide) plus the
-    # tighter spacing keeps the summed hints inside the minimum panel;
-    # the 6:3:3 split then gives the longest label the leftover width.
+    # full row and separates the three mutually-exclusive choices. All three
+    # labels are two Chinese characters, so the peer actions share width
+    # equally; the blue primary fill communicates priority without making
+    # "通过" look like a different-sized control.
     detail.btn_app.setMinimumWidth(0)
     detail.btn_app.setMaximumWidth(16777215)
     detail.btn_app.setFixedHeight(36)
@@ -989,7 +987,7 @@ def _rebuild_review_actions(window) -> None:
     font.setBold(True)
     font.setPixelSize(12)
     detail.btn_app.setFont(font)
-    row_layout.addWidget(detail.btn_app, 6)
+    row_layout.addWidget(detail.btn_app, 1)
 
     for button in (detail.btn_ign, detail.btn_err):
         button.setMinimumWidth(0)
@@ -999,7 +997,7 @@ def _rebuild_review_actions(window) -> None:
         button_font = button.font()
         button_font.setPixelSize(12)
         button.setFont(button_font)
-        row_layout.addWidget(button, 3)
+        row_layout.addWidget(button, 1)
     detail.btn_inline_more.setFixedSize(32, 32)
     row_layout.addWidget(detail.btn_inline_more, 0)
 
@@ -1317,7 +1315,7 @@ def apply_review_feedback_fixes(window) -> None:
 # ── Review toolbar and filters (merged from review_toolbar_filter_fixes) ──
 COLUMN_WIDTHS = {
     0: 68,
-    1: 62,
+    1: 80,
     2: 86,
     3: 84,
     SELLER_COLUMN: 260,

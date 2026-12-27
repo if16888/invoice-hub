@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from scripts.invoice_fetch.db import InvoiceDB
 from scripts.invoice_fetch.gui import dark_mode, workbench_settings
@@ -110,7 +110,6 @@ class DesktopDarkModeRenderingTests(unittest.TestCase):
                         for page, text in (
                             ("export", "可导出"),
                             ("settings", "默认"),
-                            ("imports", "最近 3 个月"),
                         ):
                             window.workbench_nav_buttons[page].click()
                             settle()
@@ -123,6 +122,15 @@ class DesktopDarkModeRenderingTests(unittest.TestCase):
                                     foreground = badge.palette().color(QPalette.WindowText)
                                     background = badge.palette().color(QPalette.Window)
                                     self.assertGreaterEqual(_contrast(foreground, background), 4.5)
+                        window.workbench_nav_buttons["imports"].click()
+                        settle()
+                        range_actions = [
+                            button for button in window.findChildren(QPushButton)
+                            if button.isVisible()
+                            and button.objectName() == "btn_import_account_scan_range"
+                        ]
+                        self.assertEqual([button.text() for button in range_actions], ["最近 3 个月"])
+                        self.assertTrue(range_actions[0].isEnabled())
                 finally:
                     window.close()
                     window.deleteLater()
