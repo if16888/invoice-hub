@@ -162,6 +162,18 @@ Desktop primary buttons use content width, not full-page width.
 - Background completion notices never raise dialogs on a hidden startup window
   or over a modal the user opened; persist the result and show it at the next
   quiet visible turn.
+- Theme switching is a complete state transition, not a one-way skin. Saved
+  light stylesheets include canonical replacements and later appended widget
+  rules, and repeated dark/light cycles keep both surfaces current. Provider
+  icons installed in buttons, actions, lists, and table items are recolored at
+  switch time instead of retaining the old palette until restart.
+- Long-lived workflow state belongs to the window, not a lazily built page.
+  Email-scan stage/result presentation must be installed before any scan can
+  start and hydrated when Imports finally appears, so an early finish is not
+  reset to idle or a running scan to “connecting”.
+- Coalescing refresh guards use a trailing edge: calls arriving during an
+  active refresh collapse into one rerun after release, while shutdown and
+  object destruction cancel pending work instead of dropping visible updates.
 
 ### Review protocol
 

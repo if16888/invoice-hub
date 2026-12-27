@@ -55,6 +55,13 @@ class FirstPaintDeferredInvoiceReviewApp(InvoiceReviewApp):
         self._startup_warmup_scheduled = False
         self._startup_last_navigation_at = 0.0
         super().__init__(*args, **kwargs)
+        # Scan presentation is window-level and must exist before the lazy
+        # Imports page is materialized: a sync started or completed from the
+        # review/dashboard controls must not lose its active or terminal state
+        # when Imports is built for the first time.
+        from .hci_v1 import install_scan_presentation
+
+        install_scan_presentation(self)
 
     def _startup_placeholder(self, page_key: str) -> QWidget:
         """Return a cheap, user-visible placeholder with a stable stack index."""
@@ -322,11 +329,13 @@ def _prepare_launch_workspace(window: FirstPaintDeferredInvoiceReviewApp) -> Non
     """Apply every visible review transformation while the window is hidden."""
     if window.property("startupSurfacePrepared"):
         return
+    from .hci_v1 import install_scan_presentation
     from .page_layouts import apply_sidebar_visual_language
     from .review_layout import apply_review_baseline_pipeline, apply_review_hci_pipeline
     from .styles import apply_global_design_baseline
 
     page = window.review_page
+    install_scan_presentation(window)
     apply_global_design_baseline(page)
     apply_sidebar_visual_language(window)
     apply_review_baseline_pipeline(page)

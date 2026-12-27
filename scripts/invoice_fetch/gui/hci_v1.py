@@ -1198,6 +1198,10 @@ def apply_import_hci_v1(page: QWidget | None) -> None:
     if header is not None:
         header.set_subtitle("从本地文件、手机或邮箱收集票据；邮箱默认只同步新邮件。")
 
+    # Keep scan presentation window-level: it must already be recording state
+    # before the Imports page exists, and it must not depend on this page's
+    # lifetime once installed.
+    install_scan_presentation(window)
     _restore_import_sync_label(window)
 
     legacy_default = getattr(window, "btn_import_scan_default", None)
@@ -1226,8 +1230,9 @@ def apply_import_hci_v1(page: QWidget | None) -> None:
 
     recent = getattr(window, "import_mail_recent_card", None)
     if recent is not None:
-        recent.set_title("本次运行")
-        recent.set_hint("同步结束后会说明检查范围、找到多少票据，以及下一步可以做什么。")
+        if _hci_scan_state(window) not in {"complete", "failed", "cancelled"}:
+            recent.set_title("本次运行")
+            recent.set_hint("同步结束后会说明检查范围、找到多少票据，以及下一步可以做什么。")
         legacy_review = getattr(window, "btn_import_recent_review", None)
         legacy_visible = bool(legacy_review is not None and not legacy_review.isHidden())
         legacy_text = legacy_review.text() if legacy_review is not None else "去审核"
@@ -1569,6 +1574,22 @@ _SCAN_STAGE_LABELS = {
     "save": "保存扫描结果",
 }
 
+# ``InvoiceReviewApp`` keeps its own Chinese stage display for the legacy
+# status label.  When a scan starts before HCI's window-level presentation is
+# installed, the fallback hydration maps that display back to the stage key so
+# the first Imports build shows the stage the scan actually reached instead of
+# resetting to "connect" or idle.
+_SCAN_DISPLAY_STAGE_KEYS = {
+    "准备连接": "connect",
+    "连接": "connect",
+    "TLS 握手": "tls",
+    "认证": "authenticate",
+    "查询": "query",
+    "下载": "download",
+    "解析": "parse",
+    "保存": "save",
+}
+
 
 def _format_scan_elapsed(seconds: float) -> str:
     seconds = max(0.0, float(seconds or 0.0))
@@ -1607,6 +1628,8 @@ def _render_scan_active(window, stage: str | None = None, elapsed: float | None 
         return
     window._hci_scan_presentation_state = "active"
     window._hci_scan_terminal_text = None
+    window._hci_scan_terminal_card = None
+    window._hci_history_terminal_card = None
     stage = str(stage or getattr(window, "_hci_scan_stage_key", "connect"))
     window._hci_scan_stage_key = stage
     stage_label = _SCAN_STAGE_LABELS.get(stage, "处理扫描任务")
@@ -1633,6 +1656,7 @@ def _render_scan_terminal(
     result = result or {}
     window._hci_scan_terminal_stage = terminal
     window._hci_history_terminal_card = None
+    window._hci_scan_terminal_card = None
     window._hci_scan_elapsed_frozen = float(elapsed)
     elapsed_text = _format_scan_elapsed(elapsed)
 
@@ -1640,39 +1664,39 @@ def _render_scan_terminal(
         scanned = int(summary.get("scanned_headers") or summary.get("scanned") or 0)
         classified = int(summary.get("classified_invoice") or 0)
         failed = _scan_failure_count(summary)
+        title = "同步完成"
+        hint = "本次同步结果按行展示检查、候选、新增、恢复、重复和失败数量。"
         text = (
             "同步完成\n"
             f"检查邮件 {scanned} 封 · 识别发票候选 {classified} · 失败 {failed} 项\n"
             f"已运行 {elapsed_text}"
         )
-        recent = getattr(window, "import_mail_recent_card", None)
-        if recent is not None:
-            recent.set_title("同步完成")
-            recent.set_hint("本次同步结果按行展示检查、候选、新增、恢复、重复和失败数量。")
     elif terminal == "cancelled":
         counts = getattr(window, "_scan_stage_counts", {}) or {}
         processed = counts.get("processed")
         total = counts.get("total")
         handled = f"{processed} / {total} 封" if total is not None else f"{processed or 0} 封"
+        title = "同步已取消"
+        hint = "本次同步已取消，已处理数量保留在结果明细中。"
         text = f"同步已取消\n已处理：{handled}\n已运行 {elapsed_text}"
-        recent = getattr(window, "import_mail_recent_card", None)
-        if recent is not None:
-            recent.set_title("同步已取消")
-            recent.set_hint("本次同步已取消，已处理数量保留在结果明细中。")
     else:
         stage_label = _SCAN_STAGE_LABELS.get(
             str(getattr(window, "_hci_scan_stage_key", "")),
             "处理扫描任务",
         )
         safe_reason = str(reason or "请查看错误提示或失败明细。").strip()[:160]
+        title = "同步失败"
+        hint = "同步失败；请查看结果明细和错误提示。"
         text = f"同步失败\n阶段：{stage_label}\n原因：{safe_reason}\n已运行 {elapsed_text}"
-        recent = getattr(window, "import_mail_recent_card", None)
-        if recent is not None:
-            recent.set_title("同步失败")
-            recent.set_hint("同步失败；请查看结果明细和错误提示。")
 
     window._hci_scan_presentation_state = terminal
+    window._hci_scan_presentation_provisional = False
     window._hci_scan_terminal_text = text
+    window._hci_scan_terminal_card = (title, hint)
+    recent = getattr(window, "import_mail_recent_card", None)
+    if recent is not None:
+        recent.set_title(title)
+        recent.set_hint(hint)
     _set_scan_status_label(window, text)
 
 
@@ -1682,9 +1706,11 @@ def _begin_scan_presentation(window, stage: str = "connect") -> None:
         return
     window._hci_scan_terminal_stage = None
     window._hci_history_terminal_card = None
+    window._hci_scan_terminal_card = None
     window._hci_scan_elapsed_frozen = None
     window._hci_scan_terminal_text = None
     window._hci_scan_presentation_state = "active"
+    window._hci_scan_presentation_provisional = False
     window._hci_scan_stage_key = str(stage or "connect")
     window._scan_stage_counts = {}
     # Every explicit new task starts a fresh elapsed clock.  A previous
@@ -1724,6 +1750,7 @@ def _render_history_recheck_terminal(window, result: dict | None = None) -> None
     text = f"{title}\n{hint}\n已运行 {_format_scan_elapsed(_scan_elapsed(window))}"
     window._hci_scan_terminal_text = text
     window._hci_history_terminal_card = (title, hint)
+    window._hci_scan_terminal_card = None
     _set_scan_status_label(window, text)
     recent = getattr(window, "import_mail_recent_card", None)
     if recent is not None:
@@ -1741,20 +1768,157 @@ def _render_history_recheck_failed(window, reason: str) -> None:
     )
 
 
+def _hci_scan_state(window) -> str:
+    return str(getattr(window, "_hci_scan_presentation_state", "idle") or "idle")
+
+
+def _latest_mail_scan_activity(window):
+    for activity in list(getattr(window, "_import_activities", ()) or ()):
+        if str(getattr(activity, "source", "") or "").strip().lower() == "mail":
+            return activity
+    return None
+
+
+def _scan_worker_is_running(window) -> bool:
+    worker = getattr(window, "scan_worker", None)
+    if worker is None:
+        return False
+    is_running = getattr(worker, "isRunning", None)
+    if not callable(is_running):
+        return False
+    try:
+        return bool(is_running())
+    except Exception:
+        return False
+
+
+def _scan_operation_is_active(window) -> bool:
+    gate = getattr(window, "_data_operation_gate", None)
+    return str(getattr(gate, "owner", "") or "").strip() == "邮箱扫描"
+
+
+def _scan_hydration_elapsed(window) -> float:
+    frozen = getattr(window, "_hci_scan_elapsed_frozen", None)
+    if frozen is not None:
+        try:
+            return max(0.0, float(frozen))
+        except (TypeError, ValueError):
+            pass
+    elapsed = _scan_elapsed(window)
+    # Freeze the first reconstructed elapsed value so later refreshes of the
+    # newly built Imports page do not keep counting after the scan finished.
+    window._hci_scan_elapsed_frozen = elapsed
+    return elapsed
+
+
+def _hydrate_active_scan_presentation(window, *, provisional: bool = False) -> None:
+    stage = str(getattr(window, "_hci_scan_stage_key", "") or "").strip()
+    if not stage or stage in {"complete", "failed", "cancelled"}:
+        display = str(getattr(window, "_scan_stage_display", "") or "").strip()
+        stage = _SCAN_DISPLAY_STAGE_KEYS.get(display, "connect")
+    window._hci_scan_terminal_stage = None
+    window._hci_history_terminal_card = None
+    window._hci_scan_terminal_card = None
+    window._hci_scan_elapsed_frozen = None
+    window._hci_scan_terminal_text = None
+    window._hci_scan_presentation_state = "active"
+    window._hci_scan_presentation_provisional = bool(provisional)
+    window._hci_scan_stage_key = stage
+    if not getattr(window, "_scan_started_at", None):
+        window._scan_started_at = time.monotonic()
+    _render_scan_active(window, stage)
+
+
+def _hydrate_scan_presentation_state(window, *, allow_provisional_upgrade: bool = False) -> None:
+    """Recover presentation for a scan that started before Imports materialized.
+
+    Window-level installation covers normal startup, but a window can still
+    reach this closure without the installer having run early (tests, legacy
+    construction paths, or an already-running worker).  Reconstructing from
+    the live worker/operation gate and the recorded terminal outcome keeps the
+    first Imports build truthful instead of resetting to idle.
+    """
+    if window is None or not _qt_dispatch_allowed(window=window):
+        return
+    state = _hci_scan_state(window)
+    if state in {"complete", "failed", "cancelled"}:
+        return
+    if state == "active" and not (
+        allow_provisional_upgrade
+        and getattr(window, "_hci_scan_presentation_provisional", False)
+    ):
+        return
+
+    activity = _latest_mail_scan_activity(window)
+    activity_status = str(getattr(activity, "status", "") or "").strip().lower()
+    summary = getattr(window, "_last_scan_summary", None)
+    summary = summary if isinstance(summary, dict) else {}
+    has_terminal = bool(summary) or activity_status in {
+        "complete",
+        "failed",
+        "cancelled",
+    }
+    if state == "active":
+        live = _scan_worker_is_running(window) or _scan_operation_is_active(window)
+        if live or not has_terminal:
+            return
+
+    worker = getattr(window, "scan_worker", None)
+    is_running = getattr(worker, "isRunning", None) if worker is not None else None
+    running = False
+    if callable(is_running):
+        try:
+            running = bool(is_running())
+        except Exception:
+            running = False
+    started = bool(getattr(window, "_scan_started_at", None))
+    strong_active = running or _scan_operation_is_active(window)
+    if strong_active or (started and not has_terminal):
+        _hydrate_active_scan_presentation(window, provisional=not strong_active)
+        return
+
+    elapsed = _scan_hydration_elapsed(window)
+    if activity_status == "failed":
+        _render_scan_terminal(window, "failed", elapsed=elapsed, summary=summary)
+    elif activity_status == "cancelled":
+        _render_scan_terminal(window, "cancelled", elapsed=elapsed, summary=summary)
+    elif summary or activity_status == "complete":
+        _render_scan_terminal(window, "complete", elapsed=elapsed, summary=summary)
+
+
 def _sync_import_scan_state(window) -> None:
     """Reapply authoritative active/terminal presentation after page refreshes."""
     if window is None or not _qt_dispatch_allowed(window=window):
         return
-    state = str(getattr(window, "_hci_scan_presentation_state", "idle") or "idle")
+    state = _hci_scan_state(window)
+    if state == "idle" or (
+        state == "active"
+        and getattr(window, "_hci_scan_presentation_provisional", False)
+        and not _scan_worker_is_running(window)
+        and not _scan_operation_is_active(window)
+    ):
+        _hydrate_scan_presentation_state(window, allow_provisional_upgrade=True)
+    state = _hci_scan_state(window)
     if state in {"complete", "failed", "cancelled"}:
         terminal_text = str(getattr(window, "_hci_scan_terminal_text", "") or "")
         if terminal_text:
             _set_scan_status_label(window, terminal_text)
         history_card = getattr(window, "_hci_history_terminal_card", None)
+        scan_card = getattr(window, "_hci_scan_terminal_card", None)
+        card = history_card or scan_card
+        if card is None:
+            card = {
+                "complete": (
+                    "同步完成",
+                    "本次同步结果按行展示检查、候选、新增、恢复、重复和失败数量。",
+                ),
+                "cancelled": ("同步已取消", "本次同步已取消，已处理数量保留在结果明细中。"),
+                "failed": ("同步失败", "同步失败；请查看结果明细和错误提示。"),
+            }.get(state)
         recent = getattr(window, "import_mail_recent_card", None)
-        if history_card and recent is not None:
-            recent.set_title(history_card[0])
-            recent.set_hint(history_card[1])
+        if card and recent is not None:
+            recent.set_title(card[0])
+            recent.set_hint(card[1])
         return
     if state == "active":
         _render_scan_active(window)
@@ -1767,18 +1931,31 @@ def _sync_import_refresh_state(window) -> None:
     _sync_import_scan_state(window)
 
 
+def install_scan_presentation(window) -> None:
+    """Install window-level scan presentation before Imports is materialized.
+
+    A sync can be started or completed from review/dashboard controls while
+    the lazily built Imports page is still a placeholder.  These wrappers only
+    depend on the window, so they must not wait for that page to exist.
+    """
+    if window is None or not _qt_dispatch_allowed(window=window):
+        return
+    if not hasattr(window, "_hci_scan_presentation_state"):
+        window._hci_scan_presentation_state = "idle"
+    _install_scan_status_presentation(window)
+    _install_scan_finish_closure(window)
+
+
 def _install_scan_status_presentation(window) -> None:
     """Make the existing scan lifecycle legible while it is still running."""
     if getattr(window, "_hci_scan_status_presentation_installed", False):
         return
-    imports_page = getattr(window, "imports_page", None)
-    page_ref = weakref.ref(imports_page) if imports_page is not None else lambda: None
 
     original_start = getattr(window, "_scan_email_clicked", None)
     if callable(original_start):
         @wraps(original_start)
         def wrapped_start(self, *args, **kwargs):
-            if not _qt_dispatch_allowed(window=self, page=page_ref()):
+            if not _qt_dispatch_allowed(window=self):
                 return None
             result = original_start(*args, **kwargs)
             if getattr(self, "scan_worker", None) is not None:
@@ -1791,7 +1968,7 @@ def _install_scan_status_presentation(window) -> None:
     if callable(original_stage):
         @wraps(original_stage)
         def wrapped_stage(self, event, *args, **kwargs):
-            if not _qt_dispatch_allowed(window=self, page=page_ref()):
+            if not _qt_dispatch_allowed(window=self):
                 return None
             stage = str((event or {}).get("stage") or "") if isinstance(event, dict) else ""
             if stage not in {"complete", "failed", "cancelled"}:
@@ -1806,6 +1983,7 @@ def _install_scan_status_presentation(window) -> None:
                     else None
                 )
                 _render_scan_active(self, stage, max(_scan_elapsed(self), event_elapsed or 0.0))
+                self._hci_scan_presentation_provisional = False
             return result
 
         window._scan_stage_updated = MethodType(wrapped_stage, window)
@@ -1814,7 +1992,7 @@ def _install_scan_status_presentation(window) -> None:
     if callable(original_refresh):
         @wraps(original_refresh)
         def wrapped_refresh(self, *args, **kwargs):
-            if not _qt_dispatch_allowed(window=self, page=page_ref()):
+            if not _qt_dispatch_allowed(window=self):
                 return None
             result = original_refresh(*args, **kwargs)
             _sync_import_scan_state(self)
@@ -1831,9 +2009,7 @@ def _install_scan_status_presentation(window) -> None:
 
         def refresh_status_overlay() -> None:
             target = window_ref()
-            if target is not None and _qt_dispatch_allowed(
-                window=target, page=page_ref()
-            ):
+            if target is not None and _qt_dispatch_allowed(window=target):
                 _render_scan_active(target)
 
         elapsed_timer.timeout.connect(refresh_status_overlay)
@@ -1843,7 +2019,7 @@ def _install_scan_status_presentation(window) -> None:
     if callable(original_finished):
         @wraps(original_finished)
         def wrapped_finished(self, result, *args, **kwargs):
-            if not _qt_dispatch_allowed(window=self, page=page_ref()):
+            if not _qt_dispatch_allowed(window=self):
                 return None
             elapsed = _scan_elapsed(self)
             cancelled = bool(isinstance(result, dict) and result.get("cancelled"))
@@ -1871,7 +2047,7 @@ def _install_scan_status_presentation(window) -> None:
     if callable(original_error):
         @wraps(original_error)
         def wrapped_error(self, message, *args, **kwargs):
-            if not _qt_dispatch_allowed(window=self, page=page_ref()):
+            if not _qt_dispatch_allowed(window=self):
                 return None
             elapsed = _scan_elapsed(self)
             outcome = original_error(message, *args, **kwargs)
@@ -2059,12 +2235,10 @@ def _install_scan_finish_closure(window) -> None:
     original = getattr(window, "_scan_email_finished", None)
     if not callable(original):
         return
-    imports_page = getattr(window, "imports_page", None)
-    page_ref = weakref.ref(imports_page) if imports_page is not None else lambda: None
 
     @wraps(original)
     def wrapped(self, res):
-        if not _qt_dispatch_allowed(window=self, page=page_ref()):
+        if not _qt_dispatch_allowed(window=self):
             return None
         result = original(res)
         window_ref = weakref.ref(self)
@@ -2164,18 +2338,27 @@ def apply_import_hci_closure(page: QWidget | None) -> None:
         return
 
     page.setProperty("hciV1ImportClosureApplied", True)
-    if not hasattr(window, "_hci_scan_presentation_state"):
-        window._hci_scan_presentation_state = "idle"
+    install_scan_presentation(window)
+    _hydrate_scan_presentation_state(window)
+    state = _hci_scan_state(window)
     recent = getattr(window, "import_mail_recent_card", None)
-    if recent is not None:
+    if (
+        recent is not None
+        and state in {"idle", "active"}
+        and not getattr(window, "_hci_scan_terminal_card", None)
+    ):
         recent.set_title("本次运行")
         recent.set_hint("完成一次同步后，结果会按行展示真实处理数量。")
     _install_import_primary_bridge(window)
     _install_import_refresh_bridge(window)
-    _install_scan_status_presentation(window)
-    _install_scan_finish_closure(window)
     _install_history_close_guard(window)
     _sync_import_scan_state(window)
+    if state == "complete" and not getattr(window, "_hci_history_terminal_card", None):
+        # A scan can finish before the Imports page exists.  Re-run the
+        # incremental result sync once the page's controls are mounted so the
+        # review CTA and scope reflect that already-completed batch.
+        window_ref = weakref.ref(window)
+        QTimer.singleShot(0, lambda: _sync_incremental_result(window_ref(), {}))
 
 
 def apply_task_flow_hci_closure(page: QWidget | None) -> None:
@@ -2244,6 +2427,7 @@ __all__ = [
     "apply_task_flow_hci_closure",
     "schedule_dashboard_hci_closure",
     "schedule_task_flow_hci_closure",
+    "install_scan_presentation",
     "_render_scan_active",
     "_render_scan_terminal",
 ]
