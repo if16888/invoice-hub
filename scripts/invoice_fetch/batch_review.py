@@ -2,12 +2,12 @@
 
 from collections import Counter
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 
 from .amount_utils import parse_amount
 from .claim_export import inspect_materials_for_invoices
 from .db import is_pending_evidence_invoice
+from .date_input import canonical_iso_date
 from .financial_validation import check_tax_balance
 from .reimbursement import buyer_warning, currency_total
 from .review_status import APPROVED, IGNORED, TO_REVIEW
@@ -64,9 +64,8 @@ def _approval_reasons(
         parse_amount(invoice.get("total_amount"))
     except ValueError:
         reasons.append("金额缺失或无效")
-    try:
-        date.fromisoformat(str(invoice.get("expense_date") or invoice.get("invoice_date") or "").strip())
-    except ValueError:
+    raw_date = str(invoice.get("expense_date") or "").strip() or str(invoice.get("invoice_date") or "").strip()
+    if canonical_iso_date(raw_date) is None:
         reasons.append("费用日期缺失或无效")
     if invoice.get("parse_success") in (0, False, "0"):
         reasons.append("解析结果需逐张核对")

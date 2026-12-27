@@ -1263,7 +1263,7 @@ def sync_review_feedback_state(window) -> None:
     invoice = getattr(window, "current_invoice", None) or {}
     seller = str(invoice.get("seller_name") or "").strip()
     buyer = str(invoice.get("buyer_name") or "").strip()
-    expense_date = str(invoice.get("expense_date") or invoice.get("invoice_date") or "").strip()
+    expense_date = str(invoice.get("expense_date") or "").strip() or str(invoice.get("invoice_date") or "").strip()
     amount = str(invoice.get("total_amount") or "").strip()
     category = str(invoice.get("category") or "未分类").strip()
 

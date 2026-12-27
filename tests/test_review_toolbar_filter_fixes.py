@@ -80,6 +80,55 @@ class ReviewToolbarFilterFixesTests(unittest.TestCase):
             finally:
                 window.close()
 
+    def test_sort_toggles_and_survives_reload(self):
+        with tempfile.TemporaryDirectory() as td:
+            window = self.make_window(td)
+            try:
+                for number, amount, day in (
+                    ("SORT-3", "300.00", "2026-10-03"),
+                    ("SORT-1", "10.00", "2026-10-01"),
+                    ("SORT-2", "2.00", "2026-10-02"),
+                ):
+                    window.db.insert_invoice({
+                        "invoice_number": number, "invoice_date": day,
+                        "total_amount": amount, "seller_name": "Synthetic Seller",
+                        "review_status": "to_review",
+                    })
+                window._load_invoices()
+                self.app.processEvents()
+
+                def amounts():
+                    result = []
+                    for row in range(window.table.rowCount()):
+                        item = window.table.item(row, 3)
+                        text = item.text() if item is not None else ""
+                        digits = "".join(ch for ch in text if ch.isdigit() or ch == ".")
+                        try:
+                            result.append(float(digits))
+                        except ValueError:
+                            result.append(float("-inf"))
+                    return result
+
+                header = window.table.horizontalHeader()
+                center = QPoint(
+                    header.sectionViewportPosition(3) + header.sectionSize(3) // 2,
+                    header.height() // 2,
+                )
+                QTest.mouseClick(header.viewport(), Qt.LeftButton, Qt.NoModifier, center)
+                self.app.processEvents()
+                self.assertEqual(amounts(), sorted(amounts()))
+                self.assertEqual(header.sortIndicatorOrder(), Qt.AscendingOrder)
+                QTest.mouseClick(header.viewport(), Qt.LeftButton, Qt.NoModifier, center)
+                self.app.processEvents()
+                self.assertEqual(amounts(), sorted(amounts(), reverse=True))
+                self.assertEqual(header.sortIndicatorOrder(), Qt.DescendingOrder)
+                sorted_amounts = amounts()
+                window._load_invoices()
+                self.app.processEvents()
+                self.assertEqual(amounts(), sorted_amounts)
+            finally:
+                window.close()
+
 
     def test_seller_column_is_capped_and_invoice_column_fills_remainder(self):
         with tempfile.TemporaryDirectory() as td:

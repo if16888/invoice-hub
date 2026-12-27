@@ -37,6 +37,17 @@ _MIGRATION_BACKUP_KEEP = 2
 SQLITE_BUSY_TIMEOUT_MS = 5_000
 SQLITE_CONNECT_TIMEOUT_SECONDS = SQLITE_BUSY_TIMEOUT_MS / 1_000
 
+
+def _canonical_iso_date(value: object):
+    """Return a real YYYY-MM-DD date, or None for malformed/noncanonical input."""
+    text = str(value or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return None
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
 _REVIEW_FILTER_KEYS = {
     "status", "expense_date", "total_amount", "invoice_number",
     "seller_name", "category", "source", "claim_name", "review_status",
@@ -1873,14 +1884,25 @@ class InvoiceDB(EvidenceStoreMixin):
                     start, end = today - timedelta(days=29), today
                 elif column_filter.quick == "last_3_months":
                     start, end = recent_three_months_start(today), today
-                    # Reject noncanonical/invalid ISO days instead of letting
-                    # SQLite normalize them into this reimbursement range.
-                    prefix = f"substr({expression}, 1, 10)"
-                    clauses.append(f"date({prefix}, '+0 days') = {prefix}")
                 else:
                     raise ValueError(f"Unsupported quick date filter: {column_filter.quick}")
+                # Reject noncanonical/invalid ISO days instead of letting
+                # SQLite normalize them into a quick range.
+                prefix = f"substr({expression}, 1, 10)"
+                clauses.append(f"date({prefix}, '+0 days') = {prefix}")
                 clauses.append(f"date(substr({expression}, 1, 10)) BETWEEN date(?) AND date(?)")
                 params.extend((start.isoformat(), end.isoformat()))
+            if column_filter.key == "expense_date" and (column_filter.minimum or column_filter.maximum):
+                prefix = f"substr({expression}, 1, 10)"
+                clauses.append(f"date({prefix}, '+0 days') = {prefix}")
+                minimum = _canonical_iso_date(column_filter.minimum)
+                maximum = _canonical_iso_date(column_filter.maximum)
+                if minimum is not None:
+                    clauses.append(f"date({prefix}) >= date(?)")
+                    params.append(minimum.isoformat())
+                if maximum is not None:
+                    clauses.append(f"date({prefix}) <= date(?)")
+                    params.append(maximum.isoformat())
             if column_filter.key == "total_amount":
                 clauses.append(f"review_amount_is_valid({expression}) = 1")
                 if column_filter.minimum:

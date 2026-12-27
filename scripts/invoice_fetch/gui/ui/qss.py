@@ -656,6 +656,10 @@ def build_qss() -> str:
     QDialog[dialogStyle="desktop"] QPushButton[variant="primary"]:focus {{ border-color: {Theme.BG_CARD}; }}
     QDialog[dialogStyle="desktop"] QPushButton[variant="danger"] {{ color: {Theme.RED_TEXT}; border-color: {Theme.RED_BORDER}; }}
     QDialog[dialogStyle="desktop"] QPushButton[variant="danger"]:focus {{ border-color: {Theme.FOCUS_RING}; }}
+    QDialog[dialogStyle="desktop"] QPushButton[presetSelected="true"] {{
+        background: {Theme.BLUE_BG}; border-color: {Theme.BLUE_BORDER}; color: {Theme.TEXT_MAIN}; font-weight: 600;
+    }}
+    QDialog[dialogStyle="desktop"] QPushButton[presetSelected="true"]:hover {{ background: {Theme.BLUE_BG}; }}
     QDialog[dialogStyle="desktop"] QPushButton:pressed {{ background: {Theme.BG_CANVAS}; }}
     QDialog[dialogStyle="desktop"] QPushButton[variant="primary"]:pressed {{ background: {Theme.BLUE_HOVER}; }}
     QDialog[dialogStyle="desktop"] QPushButton:disabled,

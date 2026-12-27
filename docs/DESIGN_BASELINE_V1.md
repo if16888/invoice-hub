@@ -130,6 +130,23 @@ Desktop primary buttons use content width, not full-page width.
   first paint. Repolish existing descendants after assigning the shared
   `dialogStyle`, so styles created before the property are not left behind.
 
+### Interaction controls
+
+- Date filters expose a calendar-backed inclusive start/end range for custom
+  periods and one shared definition of "last 30 days" (29 days back through
+  today). The active preset has a visible selected state; hand-editing a date
+  clears it. Input dates are canonical `YYYY-MM-DD`, never compact ISO forms.
+- Range validation stays next to the fields. Malformed or inverted amounts and
+  dates keep the popup open with an inline correction message and never become
+  an active header filter or empty-result excuse.
+- Multi-value filters keep their checkbox list, search, and select-all control
+  in sync with visible rows. Select-all is tri-state; on a search result it
+  changes only the visible matches, never hidden values.
+- Keyboard help follows the active surface. Review-only keys (approve, ignore,
+  error, search, full-screen preview) must not act on hidden review widgets
+  from another page. Continuous review advertises and dispatches the same
+  guarded current-invoice shortcuts as the normal review workspace.
+
 ### Review protocol
 
 Inspecting only the changed component or an empty first-run page is not enough.

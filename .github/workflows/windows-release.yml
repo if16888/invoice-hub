@@ -134,6 +134,7 @@ jobs:
             "Unit shard 0",
             "Unit shard 1",
             "Unit shard 2",
+            "Unit shard 3",
             "HCI acceptance lane"
           )
           foreach ($requiredName in $requiredJobs) {

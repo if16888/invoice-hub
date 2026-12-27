@@ -11,19 +11,22 @@ from __future__ import annotations
 
 #: Core shortcuts always visible in the collapsed disclosure summary.
 CORE_SHORTCUTS: tuple[tuple[str, str], ...] = (
-    ("Enter", "通过"),
-    ("Del", "忽略"),
-    ("Ctrl+E", "异常"),
+    ("Enter", "通过所选发票（审核页）"),
+    ("Del", "忽略所选发票（审核页）"),
+    ("Ctrl+E", "标记异常（审核页）"),
 )
 
 #: Secondary shortcuts shown only when disclosure is expanded.
 SECONDARY_SHORTCUTS: tuple[tuple[str, str], ...] = (
     ("↑ / ↓", "切换发票"),
     ("Ctrl+G", "当前发票加入报销组"),
-    ("Ctrl+F", "搜索"),
-    ("F11", "预览全屏"),
+    ("Ctrl+B", "收起 / 展开详情（审核页）"),
+    ("Ctrl+F", "聚焦搜索框（审核页）"),
+    ("F11", "进入 / 退出预览全屏（审核页）"),
+    ("Ctrl+← / →", "切换预览文件（审核页）"),
+    ("Ctrl+ + / - / 0", "缩放 / 还原预览（审核页）"),
     ("Ctrl+I", "导入"),
     ("Ctrl+U", "扫码上传"),
     ("Ctrl+M", "邮箱同步"),
-    ("Ctrl+R", "刷新"),
+    ("Ctrl+R", "刷新发票数据"),
 )

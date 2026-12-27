@@ -21,7 +21,7 @@ def preflight_commands() -> list[tuple[str, list[str]]]:
         ("architecture policy gate", [python, "scripts/check_architecture_policy.py"]),
         ("Python compile check", [python, "-m", "compileall", "-q", "scripts/invoice_fetch"]),
     ]
-    for shard in range(3):
+    for shard in range(4):
         commands.append(
             (
                 f"unit shard {shard}",
@@ -37,7 +37,7 @@ def preflight_commands() -> list[tuple[str, list[str]]]:
                     "--module-timeout-seconds",
                     "900",
                     "--shard-count",
-                    "3",
+                    "4",
                     "--shard-index",
                     str(shard),
                 ],

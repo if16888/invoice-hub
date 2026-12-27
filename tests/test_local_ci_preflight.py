@@ -6,7 +6,7 @@ from scripts.dev.run_local_ci_preflight import preflight_commands
 
 
 class TestLocalCIPreflight(unittest.TestCase):
-    def test_runs_all_required_gates_and_all_three_unit_shards(self):
+    def test_runs_all_required_gates_and_all_four_unit_shards(self):
         commands = preflight_commands()
         labels = [label for label, _command in commands]
         self.assertEqual(
@@ -21,6 +21,7 @@ class TestLocalCIPreflight(unittest.TestCase):
                 "unit shard 0",
                 "unit shard 1",
                 "unit shard 2",
+                "unit shard 3",
                 "product audit regressions",
                 "HCI acceptance",
                 "HCI oracle contract tests",
@@ -29,7 +30,7 @@ class TestLocalCIPreflight(unittest.TestCase):
         shard_commands = [
             command for label, command in commands if label.startswith("unit shard ")
         ]
-        self.assertEqual(len(shard_commands), 3)
+        self.assertEqual(len(shard_commands), 4)
         for index, command in enumerate(shard_commands):
             self.assertEqual(command[command.index("--shard-index") + 1], str(index))
 

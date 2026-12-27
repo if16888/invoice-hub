@@ -7,7 +7,7 @@ python -m pip install -r requirements.lock.txt -r requirements-desktop.lock.txt 
 python scripts/dev/run_local_ci_preflight.py
 ```
 
-The preflight runs the source gates, all three isolated unit-test shards, the
+The preflight runs the source gates, all four isolated unit-test shards, the
 authoritative HCI acceptance, and its oracle contract tests. It stops at the
 first failure. It uses the current Python environment and does not install
 packages implicitly; install the locked dependencies first. On Linux it uses
@@ -17,7 +17,7 @@ remain release gates.
 
 ## CI ownership
 
-- Pull-request CI owns the source gates, three unit shards, HCI acceptance, and
+- Pull-request CI owns the source gates, four unit shards, HCI acceptance, and
   the separately reported native geometry lane.
 - After a squash merge, the automatic `master` CI verifies the merge SHA, the
   merged PR, and equality between the master tree and the exact tree from a
