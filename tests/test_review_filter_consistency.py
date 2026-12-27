@@ -87,6 +87,24 @@ class ReviewFilterConsistencyTests(unittest.TestCase):
             finally:
                 window.close()
 
+    def test_programmatic_status_change_keeps_reset_action_in_sync(self):
+        from scripts.invoice_fetch.gui.review_layout import _sync_reset_visibility
+        with tempfile.TemporaryDirectory() as td:
+            window = self._window_with_status_mix(td)
+            try:
+                window._change_filter(TO_REVIEW)
+                self.assertEqual(window.status_segment_control.selected(), TO_REVIEW)
+                self.assertFalse(window.btn_reset_filters.isHidden())
+                # Header decoration callbacks use the same reset projection.
+                _sync_reset_visibility(window)
+                self.assertFalse(window.btn_reset_filters.isHidden())
+
+                window._change_filter("all")
+                self.assertIsNone(window.current_filter_status)
+                self.assertTrue(window.btn_reset_filters.isHidden())
+            finally:
+                window.close()
+
     def test_dashboard_continue_clears_stale_search_and_quick_filters(self):
         with tempfile.TemporaryDirectory() as td:
             window = self._window_with_status_mix(td)

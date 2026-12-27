@@ -153,6 +153,15 @@ Desktop primary buttons use content width, not full-page width.
   lazy, but the first visible frame must match the settled review workspace:
   no colored legacy status outlines, empty-table placeholder for existing
   records, clipped headers, or transient empty-preview controls.
+- The same first-frame rule applies to every later first visit. A lazy page is
+  materialized and settled (baseline, HCI/closure, log mount and responsive
+  layout) before the navigation call exposes it; the preparation placeholder
+  covers the work. A page already built by idle warmup must still receive its
+  first-show reflow, and must defer hidden refreshes until actually visible.
+  Do not warm expensive Settings work off-screen without user feedback.
+- Background completion notices never raise dialogs on a hidden startup window
+  or over a modal the user opened; persist the result and show it at the next
+  quiet visible turn.
 
 ### Review protocol
 

@@ -1590,7 +1590,7 @@ def _sync_reset_visibility(window) -> None:
     if reset is None:
         return
     active = (
-        getattr(window, "current_filter", "all") != "all"
+        getattr(window, "current_filter_status", None) is not None
         or has_active_filters(getattr(window, "column_filters", {}) or {})
         or bool(getattr(window, "txt_search", None) and window.txt_search.text().strip())
     )
