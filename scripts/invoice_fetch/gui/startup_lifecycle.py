@@ -17,7 +17,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from .app import InvoiceReviewApp, StartupSplash
@@ -38,7 +38,6 @@ class FirstPaintDeferredInvoiceReviewApp(InvoiceReviewApp):
         "overview",
         "imports",
         "export",
-        "settings",
         "logs",
     )
     _STARTUP_WARMUP_INITIAL_DELAY_MS = 650
@@ -52,6 +51,7 @@ class FirstPaintDeferredInvoiceReviewApp(InvoiceReviewApp):
         self._startup_defer_hidden_pages = True
         self._startup_lazy_placeholders: dict[str, QWidget] = {}
         self._startup_page_materializing: set[str] = set()
+        self._startup_warmed_pages: set[str] = set()
         self._startup_warmup_scheduled = False
         self._startup_last_navigation_at = 0.0
         super().__init__(*args, **kwargs)
@@ -123,7 +123,13 @@ class FirstPaintDeferredInvoiceReviewApp(InvoiceReviewApp):
             for alias in aliases:
                 setattr(self, alias, page)
             self._startup_lazy_placeholders.pop(page_key, None)
+            self._startup_warmed_pages.add(page_key)
+            # A warmed page is materialized but not necessarily visited. Treat
+            # it as visited for hidden-refresh deferral so review actions do not
+            # rebuild invisible pages before their first real navigation.
+            self._visited_page_keys.add(page_key)
             placeholder.deleteLater()
+            _settle_materialized_page(self, page_key, page)
 
             # Idle warmup must never steal focus from the page the user is
             # currently viewing. First-navigation materialization is followed
@@ -222,6 +228,7 @@ class FirstPaintDeferredInvoiceReviewApp(InvoiceReviewApp):
     ) -> None:
         self._startup_last_navigation_at = time.monotonic()
         was_deferred = self._startup_page_is_deferred(page_key)
+        needs_first_show_settle = was_deferred or page_key in self._startup_warmed_pages
         if was_deferred:
             self._show_startup_loading_placeholder(page_key)
             self._materialize_startup_page(page_key)
@@ -230,8 +237,15 @@ class FirstPaintDeferredInvoiceReviewApp(InvoiceReviewApp):
             sub_tab=sub_tab,
             preserve_review_scope=preserve_review_scope,
         )
-        if was_deferred:
+        if needs_first_show_settle:
             self._reflow_after_lazy_page_switch()
+            # Drain zero-delay layout/HCI callbacks while the navigation
+            # placeholder still owns the screen. sendPostedEvents does not
+            # deliver new OS input, so a user click cannot re-enter navigation.
+            for _ in range(4):
+                QCoreApplication.sendPostedEvents()
+                self._apply_workbench_metrics()
+        self._startup_warmed_pages.discard(page_key)
         self._schedule_startup_page_warmup(self._STARTUP_WARMUP_GAP_MS)
         return result
 
@@ -242,7 +256,11 @@ class FirstPaintDeferredInvoiceReviewApp(InvoiceReviewApp):
         return super()._refresh_overview_page()
 
     def _refresh_imports_page(self) -> None:
-        if self._startup_page_is_deferred("imports"):
+        if self._startup_page_is_deferred("imports") or (
+            "imports" in self._startup_warmed_pages
+            and getattr(self, "center_stack", None) is not None
+            and self.center_stack.currentIndex() != 2
+        ):
             self.imports_dirty = True
             return
         return super()._refresh_imports_page()
@@ -316,6 +334,54 @@ def _prepare_launch_workspace(window: FirstPaintDeferredInvoiceReviewApp) -> Non
     window.setProperty("startupSurfacePrepared", True)
 
 
+def _settle_materialized_page(window, page_key: str, page: QWidget) -> None:
+    """Apply a lazy page's queued normalization now, before it can be shown.
+
+    The page builders schedule baseline/HCI closure with zero-delay timers.
+    Waiting for those after switching exposes the same raw legacy layout that
+    the launch path used to show. Run the owning stages synchronously while the
+    page is still covered by the navigation placeholder or a hidden warmup.
+    """
+    from .hci_v1 import (
+        apply_dashboard_hci_closure,
+        apply_dashboard_hci_v1,
+        apply_task_flow_hci_closure,
+        apply_task_flow_hci_v1,
+    )
+    from .page_layouts import (
+        apply_dashboard_baseline,
+        apply_settings_baseline_pipeline,
+        apply_task_flow_baseline,
+    )
+    from .review_queue_semantics import apply_import_review_scope_semantics
+
+    if page_key == "overview":
+        apply_dashboard_baseline(page)
+        apply_dashboard_hci_v1(page)
+        apply_dashboard_hci_closure(page)
+    elif page_key in {"imports", "export"}:
+        apply_task_flow_baseline(page)
+        apply_task_flow_hci_v1(page)
+        apply_task_flow_hci_closure(page)
+        if page_key == "imports":
+            apply_import_review_scope_semantics(page)
+    elif page_key == "settings":
+        apply_settings_baseline_pipeline(page)
+    elif page_key == "logs":
+        # The shared log editor is mounted lazily. Reparent and polish it now
+        # so the logs page cannot paint its header with a blank body first.
+        window._mount_log_widget("page")
+        log_widget = getattr(window, "txt_log", None)
+        if log_widget is not None:
+            log_widget.ensurePolished()
+            log_widget.show()
+
+    page.ensurePolished()
+    layout = page.layout()
+    if layout is not None:
+        layout.activate()
+
+
 def reveal_startup_window(
     window: FirstPaintDeferredInvoiceReviewApp,
     splash: StartupSplash | None,
@@ -359,6 +425,7 @@ def reveal_startup_window(
     QApplication.processEvents()
     window.repaint()
     QApplication.processEvents()
+    window.setProperty("startupRevealCompleted", True)
     if splash is not None:
         splash.close()
 

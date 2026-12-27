@@ -1207,6 +1207,19 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
     def _show_export_migration_result(self):
         if not self._worker_callback_allowed():
             return
+        if (
+            (self.property("startupSurfacePrepared") and not self.property("startupRevealCompleted"))
+            or not self.isVisible()
+        ):
+            # The migration may finish while startup is still settling behind
+            # the splash. Never raise its modal result before the main window.
+            QTimer.singleShot(100, self._show_export_migration_result)
+            return
+        if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+            # Keep background migration feedback from interrupting a dialog
+            # the user opened after launch; report it at the next quiet turn.
+            QTimer.singleShot(250, self._show_export_migration_result)
+            return
         result = self._export_migration
         if result is None:
             return
@@ -7464,11 +7477,23 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if hasattr(self, "txt_log") and self.txt_log is not None:
             self.txt_log.clear()
 
-    def _set_export_preflight_pending(self) -> None:
+    def _set_export_preflight_pending(self, claim_id=None) -> None:
+        if claim_id is not None and hasattr(self, "combo_claims") and self._current_page_key() == "export":
+            idx = self.combo_claims.findData(claim_id)
+            if idx >= 0 and self.combo_claims.currentIndex() != idx:
+                self.combo_claims.setCurrentIndex(idx)
+        if claim_id is not None and hasattr(self, "export_invoice_list"):
+            # The previous group's rows must not remain clickable while the
+            # newly selected group is still being inspected in the background.
+            self.export_invoice_list.clear()
+            self.lbl_export_invoice_meta.setText("正在检查所选报销组的原件与材料…")
         self._export_issue_ids = {}
         self._sync_export_issue_buttons()
         self._export_check_results = {}
         self._sync_export_check_visibility()
+        for row in (getattr(self, "export_check_approved", None), getattr(self, "export_check_pending", None)):
+            if row is not None:
+                row.set_value("检查中…", None)
         for row in (self.export_check_missing_attach, self.export_check_missing_amount,
                     self.export_check_invalid_amount, self.export_check_missing_extra,
                     self.export_check_unavailable_extra):
@@ -7512,7 +7537,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 rows = self.db.get_claim_invoices(claim_id)
                 inspected = self._page_materials(rows, "export", defer=True, refresh="selection")
                 if inspected is None:
-                    self._set_export_preflight_pending()
+                    self._set_export_preflight_pending(claim_id)
                     return
                 self._export_material_snapshot[claim_id] = (rows, {int(row["id"]): value for row, value in zip(rows, inspected)})
             self._sync_export_claim_selection_snapshot()
@@ -8733,6 +8758,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         self.current_filter_status = None if status == "all" else status
         self._sync_review_filter_control()
         self._load_invoices()
+        from .review_layout import _sync_review_filter_state
+        _sync_review_filter_state(self)
         self.statusBar().showMessage(f"已切换筛选条件: {self.filter_buttons[status].text()}", 2000)
 
     def _manual_refresh(self):

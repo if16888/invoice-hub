@@ -4,6 +4,7 @@ import inspect
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PySide6.QtCore import QPoint
@@ -63,8 +64,9 @@ class StartupLifecycleOrderingTests(unittest.TestCase):
     def test_idle_warmup_order_prioritizes_high_value_business_pages(self):
         self.assertEqual(
             startup_lifecycle.FirstPaintDeferredInvoiceReviewApp._STARTUP_WARMUP_PAGE_ORDER,
-            ("overview", "imports", "export", "settings", "logs"),
+            ("overview", "imports", "export", "logs"),
         )
+        self.assertNotIn("settings", startup_lifecycle.FirstPaintDeferredInvoiceReviewApp._STARTUP_WARMUP_PAGE_ORDER)
 
     def test_cold_navigation_paints_feedback_then_materializes_then_switches(self):
         source = inspect.getsource(
@@ -187,6 +189,35 @@ class StartupLifecycleOrderingTests(unittest.TestCase):
                     window._apply_workbench_metrics()
                     mock_unpolish.assert_not_called()
                     mock_polish.assert_not_called()
+            finally:
+                window.close()
+
+    def test_export_migration_result_waits_for_reveal_and_user_modals(self):
+        with tempfile.TemporaryDirectory(prefix="invoice-hub-migration-notice-") as td:
+            window = startup_lifecycle.FirstPaintDeferredInvoiceReviewApp(
+                Path(td) / "startup.db",
+                splash=None,
+            )
+            try:
+                window._export_migration = SimpleNamespace(
+                    attempted=True, failures=[], source_remains=False,
+                    copied=1, conflicts=0, processed=1, total=1,
+                    source=Path(td) / "old-exports", destination=Path(td) / "new-exports",
+                )
+                window.setProperty("startupSurfacePrepared", True)
+                with patch("scripts.invoice_fetch.gui.app.QMessageBox.information") as information, \
+                     patch("scripts.invoice_fetch.gui.app.QTimer.singleShot") as timer:
+                    window._show_export_migration_result()
+                    information.assert_not_called()
+                    self.assertEqual(timer.call_args.args[0], 100)
+
+                    window.setProperty("startupRevealCompleted", True)
+                    window.show()
+                    self.qt_app.processEvents()
+                    with patch("scripts.invoice_fetch.gui.app.QApplication.activeModalWidget", return_value=object()):
+                        window._show_export_migration_result()
+                        information.assert_not_called()
+                        self.assertEqual(timer.call_args.args[0], 250)
             finally:
                 window.close()
 
@@ -365,11 +396,64 @@ class StartupLazyPageIntegrationTests(unittest.TestCase):
                     window.import_source_card.body_layout.direction(),
                     QBoxLayout.LeftToRight,
                 )
-                # The Imports builder starts with a stacked/default geometry.
-                # Reaching the wide mail-task contract here proves that the
-                # post-switch reflow ran without a user resize event.
-                self.assertEqual(window.import_main_row_layout.direction(), QBoxLayout.LeftToRight)
-                self.assertEqual(window.import_task_stack.maximumWidth(), 900)
+                # The builder starts with the legacy horizontal shell and a
+                # narrow source body. Correct TopToBottom shell/LeftToRight
+                # source rules prove first-navigation reflow ran without a
+                # resize, independent of the hosted runner's screen width.
+            finally:
+                window.close()
+                self.qt_app.processEvents()
+
+    def test_warmed_imports_still_reflows_when_first_opened_without_resize(self):
+        with tempfile.TemporaryDirectory(prefix="invoice-hub-startup-warm-imports-") as td:
+            window = startup_lifecycle.FirstPaintDeferredInvoiceReviewApp(
+                Path(td) / "startup.db",
+                splash=None,
+            )
+            try:
+                window.resize(1276, 875)
+                window._nav_collapsed_manual = True
+                window._apply_workbench_metrics(1276, 875)
+                with patch.object(window, "_schedule_startup_page_warmup"):
+                    # Warm hidden pages in production priority order.
+                    for expected in ("overview", "imports", "export", "logs"):
+                        window._warm_next_startup_page()
+                        self.assertNotIn(expected, window._startup_lazy_placeholders)
+                # Expensive Settings setup stays behind the cold-navigation
+                # placeholder rather than blocking a hidden warmup turn.
+                self.assertIn("settings", window._startup_lazy_placeholders)
+                self.assertFalse(hasattr(window, "settings_tabs"))
+                self.assertIn("imports", window._startup_warmed_pages)
+
+                window._switch_main_page("imports")
+                # No processEvents or resize: the warmed page is fully settled
+                # when the navigation call returns.
+                self.assertIs(window.center_stack.currentWidget(), window.imports_page)
+                self.assertTrue(window.imports_page.property("importBaselineApplied"))
+                self.assertTrue(window.imports_page.property("hciV1ImportClosureApplied"))
+                self.assertEqual(window.imports_shell_layout.direction(), QBoxLayout.TopToBottom)
+                self.assertEqual(window.import_source_card.body_layout.direction(), QBoxLayout.LeftToRight)
+                self.qt_app.processEvents()
+                self.assertNotIn("imports", window._startup_warmed_pages)
+            finally:
+                window.close()
+                self.qt_app.processEvents()
+
+    def test_warmed_hidden_page_refreshes_are_deferred_until_first_show(self):
+        with tempfile.TemporaryDirectory(prefix="invoice-hub-startup-warm-refresh-") as td:
+            window = startup_lifecycle.FirstPaintDeferredInvoiceReviewApp(
+                Path(td) / "startup.db",
+                splash=None,
+            )
+            try:
+                with patch.object(window, "_schedule_startup_page_warmup"):
+                    window._warm_next_startup_page()
+                self.assertNotIn("overview", window._startup_lazy_placeholders)
+                self.assertIn("overview", window._visited_page_keys)
+                with patch.object(window, "_collect_overview_metrics") as collect:
+                    window._refresh_overview_page()
+                    collect.assert_not_called()
+                self.assertTrue(window.overview_dirty)
             finally:
                 window.close()
                 self.qt_app.processEvents()

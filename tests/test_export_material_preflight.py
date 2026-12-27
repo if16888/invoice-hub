@@ -743,5 +743,54 @@ class ExportMaterialPreflightTests(unittest.TestCase):
                     self.assertEqual(db.list_export_runs(claim_id), [])
                 self.assertFalse(export_root.exists())
 
+    def test_pending_export_preflight_clears_previous_group_surface(self):
+        from PySide6.QtCore import Qt
+        from scripts.invoice_fetch.gui import app as app_module
+        from scripts.invoice_fetch.gui.app import InvoiceReviewApp
+
+        with tempfile.TemporaryDirectory() as td:
+            project_root, runtime_dir, first_claim = self._create_claim(
+                Path(td), [{"invoice_number": "FIRST-GROUP"}],
+            )
+            with InvoiceDB(runtime_dir / "invoices.db") as db:
+                second_claim = db.create_claim_group("Second Group")
+                invoice_id = db.insert_invoice({
+                    "invoice_number": "SECOND-GROUP", "total_amount": "50.00",
+                    "seller_name": "Synthetic Seller", "invoice_date": "2026-08-05",
+                    "attachment_path": "attachments/second.xml",
+                    "review_status": review_status.APPROVED,
+                })
+                db.add_invoice_to_claim(second_claim, invoice_id)
+            with patch.object(app_module, "PROJECT_ROOT", project_root), patch.object(
+                app_module, "RUNTIME_DIR", runtime_dir
+            ):
+                window = InvoiceReviewApp(runtime_dir / "invoices.db", splash=None)
+                try:
+                    window.show()
+                    self.qt_app.processEvents()
+                    window._switch_main_page("export")
+                    self.qt_app.processEvents()
+                    for row in range(window.export_group_list.count()):
+                        item = window.export_group_list.item(row)
+                        if item.data(Qt.UserRole) == second_claim:
+                            window.export_group_list.setCurrentRow(row)
+                            break
+                    self.qt_app.processEvents()
+                    self.assertTrue(window.export_invoice_list.count() >= 1)
+                    self.assertIn("SECOND-GROUP", window.export_invoice_list.item(0).text())
+
+                    # Large-group material inspection resumes asynchronously;
+                    # until it returns, no first-group rows may remain active.
+                    with patch.object(window, "_page_materials", return_value=None):
+                        window._sync_export_claim_selection()
+                    self.assertEqual(window.export_invoice_list.count(), 0)
+                    self.assertIn("正在检查", window.lbl_export_invoice_meta.text())
+                    self.assertIn("检查中", window.export_check_approved.lbl_value.text())
+                    self.assertIn("检查中", window.export_check_pending.lbl_value.text())
+                    self.assertEqual(window.export_group_list.currentItem().data(Qt.UserRole), second_claim)
+                finally:
+                    window.close()
+                    self.qt_app.processEvents()
+
 if __name__ == "__main__":
     unittest.main()
