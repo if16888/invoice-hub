@@ -42,7 +42,7 @@ class TestCIWorkflowPolicy(unittest.TestCase):
         )
         self.assertIn("if: github.event_name == 'pull_request'\n        run: python scripts/check_repo_privacy.py", workflow)
         self.assertIn("if: github.event_name == 'pull_request'\n        shell: pwsh", workflow)
-        self.assertIn("--shard-count 3 --shard-index ${{ matrix.shard }}", workflow)
+        self.assertIn("--shard-count 4 --shard-index ${{ matrix.shard }}", workflow)
         self.assertIn("if: always() && github.event_name == 'pull_request'", workflow)
 
     def test_source_gates_audit_locked_dependencies(self):

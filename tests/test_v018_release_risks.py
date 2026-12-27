@@ -1,6 +1,6 @@
-"""Targeted tests for v0.1.8 Release Risk fixes: RR-1 and RR-2.
+"""Targeted tests for v0.1.8 Release Risk RR-2.
 
-RR-1: PDF + OFD both retained when homologous or co-occurring in email downloads.
+RR-1 PDF/OFD retention is covered by the canonical link-downloader suites.
 RR-2: An invoice may belong to at most one claim group (DB obstruction, GUI feedback, and export fail-closed).
 """
 
@@ -12,54 +12,6 @@ from unittest.mock import Mock, patch
 from scripts.invoice_fetch import review_status
 from scripts.invoice_fetch.claim_export import export_claim_package
 from scripts.invoice_fetch.db import InvoiceDB
-from scripts.invoice_fetch.link_downloader import DownloadedFile, _dedupe_downloaded_files
-
-
-class TestV018ReleaseRisksRR1(unittest.TestCase):
-    """RR-1: PDF + OFD must both be retained; deduplicate business records, not file formats."""
-
-    def test_single_pdf_and_single_ofd_both_retained(self):
-        f1 = DownloadedFile("url1", "p1", "invoice_100_0_resp.pdf", 100, True, "official_download")
-        f2 = DownloadedFile("url2", "p2", "invoice_100_1_resp.ofd", 200, True, "official_download")
-        results = _dedupe_downloaded_files([f1, f2])
-        self.assertEqual(len(results), 2)
-        filenames = [f.filename for f in results]
-        self.assertIn("invoice_100_0_resp.pdf", filenames)
-        self.assertIn("invoice_100_1_resp.ofd", filenames)
-
-    def test_homologous_pdf_and_ofd_both_retained(self):
-        f1 = DownloadedFile("url1", "p1", "电子发票_北京餐馆.pdf", 100, True, "official_download")
-        f2 = DownloadedFile("url2", "p2", "北京餐馆.ofd", 200, True, "official_download")
-        results = _dedupe_downloaded_files([f1, f2])
-        self.assertEqual(len(results), 2)
-        filenames = [f.filename for f in results]
-        self.assertIn("电子发票_北京餐馆.pdf", filenames)
-        self.assertIn("北京餐馆.ofd", filenames)
-
-    def test_same_format_duplicates_still_deduped_pdf(self):
-        f1 = DownloadedFile("url1", "p1", "invoice.pdf", 100, True, "official_download")
-        f2 = DownloadedFile("url2", "p2", "invoice.pdf", 50, True, "print_fallback")
-        results = _dedupe_downloaded_files([f1, f2])
-        self.assertEqual(len(results), 1)
-        self.assertEqual(results[0].source_type, "official_download")
-
-    def test_same_format_duplicates_still_deduped_ofd(self):
-        f1 = DownloadedFile("url1", "p1", "invoice.ofd", 100, True, "official_download")
-        f2 = DownloadedFile("url2", "p2", "invoice.ofd", 50, True, "print_fallback")
-        results = _dedupe_downloaded_files([f1, f2])
-        self.assertEqual(len(results), 1)
-        self.assertEqual(results[0].source_type, "official_download")
-
-    def test_other_file_types_preserved(self):
-        f_pdf = DownloadedFile("u1", "p1", "inv.pdf", 100, True, "official_download")
-        f_ofd = DownloadedFile("u2", "p2", "inv.ofd", 100, True, "official_download")
-        f_png = DownloadedFile("u3", "p3", "receipt.png", 50, True, "official_download")
-        results = _dedupe_downloaded_files([f_pdf, f_ofd, f_png])
-        self.assertEqual(len(results), 3)
-        filenames = [f.filename for f in results]
-        self.assertIn("inv.pdf", filenames)
-        self.assertIn("inv.ofd", filenames)
-        self.assertIn("receipt.png", filenames)
 
 
 class TestV018ReleaseRisksRR2DB(unittest.TestCase):

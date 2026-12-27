@@ -887,7 +887,7 @@ def apply_review_hci_v1(page: QWidget | None) -> None:
     btn_enter = make_button("连续审核", variant="primary")
     progress = QLabel("", bar)
     progress.setProperty("class", "SectionTitle")
-    shortcuts = QLabel("Enter 通过 · E 材料 · G 入组", bar)
+    shortcuts = QLabel("Enter 通过 · Del 忽略 · Ctrl+E 异常 · E 材料 · G 入组", bar)
     shortcuts.setProperty("class", "SectionHint")
     btn_exit = make_button("退出连续审核", variant="secondary")
 
@@ -920,6 +920,7 @@ def apply_review_hci_v1(page: QWidget | None) -> None:
 
     btn_enter.clicked.connect(window._enter_hci_continuous_review)
     btn_exit.clicked.connect(window._exit_hci_continuous_review)
+    _register_review_key_controls(window, btn_enter, btn_exit)
 
     table = getattr(window, "table", None)
     if table is not None:
@@ -1161,12 +1162,14 @@ def _release_history_operation(window, worker=None) -> None:
 
 
 def _start_recent_30_day_recheck(window) -> None:
-    since = (date.today() - timedelta(days=30)).isoformat()
+    # Both ends of the history re-check range are inclusive, so 29 days back
+    # plus today is the advertised recent-30-days window.
+    since = (date.today() - timedelta(days=29)).isoformat()
     _start_history_recheck(window, since=since)
 
 
 def _start_known_attachment_reprocess(window) -> None:
-    since = (date.today() - timedelta(days=30)).isoformat()
+    since = (date.today() - timedelta(days=29)).isoformat()
     _start_history_recheck(window, since=since, only_downloaded=True)
 
 
@@ -1369,6 +1372,30 @@ def _activate_detail_action(page: QWidget, detail, attr: str) -> None:
         button.click()
 
 
+def _activate_hci_claim_action(page: QWidget) -> None:
+    """Use Ctrl+G's guarded current-invoice flow for the continuous-review G key."""
+    if page is None or not isValid(page):
+        return
+    window = page.window()
+    if not _qt_dispatch_allowed(window=window, page=page):
+        return
+    if not page.property("hciContinuousReview") or _focus_accepts_text():
+        return
+    invoke = getattr(window, "_invoke_workbench_action", None)
+    add_current = getattr(window, "_add_current_invoice_to_claim", None)
+    if callable(invoke) and callable(add_current):
+        invoke(add_current, sequence="Ctrl+G")
+
+
+def _register_review_key_controls(window, *controls) -> None:
+    """Let review Enter/Return activate late-created HCI controls, not approve."""
+    for control in controls:
+        if control is None:
+            continue
+        control.setProperty("reviewKeyControl", True)
+        control.installEventFilter(window)
+
+
 def _move_to_next_review_row(window) -> None:
     if window is None or not _qt_dispatch_allowed(window=window):
         return
@@ -1468,15 +1495,14 @@ def apply_review_hci_closure(page: QWidget | None) -> None:
     )
     shortcut_g = QShortcut(QKeySequence("G"), page)
     shortcut_g.setContext(Qt.WidgetWithChildrenShortcut)
-    shortcut_g.activated.connect(
-        lambda p=page, d=detail: _activate_detail_action(p, d, "btn_add_to_claim")
-    )
+    shortcut_g.activated.connect(lambda p=page: _activate_hci_claim_action(p))
     window._hci_guarded_shortcut_e = shortcut_e
     window._hci_guarded_shortcut_g = shortcut_g
 
     btn_later = make_button("稍后处理", variant="secondary")
     btn_later.setToolTip("不改变审核状态，只切换到队列中的下一张")
     btn_later.clicked.connect(lambda: _move_to_next_review_row(window))
+    _register_review_key_controls(window, btn_later)
     btn_later.hide()
     layout = bar.layout()
     layout.insertWidget(max(0, layout.count() - 2), btn_later)

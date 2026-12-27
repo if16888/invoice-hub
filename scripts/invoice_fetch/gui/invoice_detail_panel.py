@@ -11,13 +11,13 @@
 
 
 from dataclasses import dataclass
-from datetime import date as date_type
 from decimal import Decimal, InvalidOperation
 
 
 
 from pathlib import Path
 from ..amount_utils import parse_amount
+from ..date_input import canonical_iso_date
 
 
 
@@ -5014,7 +5014,8 @@ class InvoiceDetailPanel(QWidget):
             if values["amount"]:
                 values["amount"] = format(parse_amount(values["amount"]), "f")
             if values["date"]:
-                date_type.fromisoformat(values["date"])
+                if canonical_iso_date(values["date"]) is None:
+                    raise ValueError("expense date must be canonical YYYY-MM-DD")
         except ValueError:
             QMessageBox.warning(self, "字段校验", "金额必须是有效金额且最多两位小数；费用日期必须是 YYYY-MM-DD。")
             self.inline_edit_input.setFocus()
@@ -5162,7 +5163,8 @@ class EditFieldsDialog(QDialog):
             return None
         if expense_date:
             try:
-                date_type.fromisoformat(expense_date)
+                if canonical_iso_date(expense_date) is None:
+                    raise ValueError("expense date must be canonical YYYY-MM-DD")
             except ValueError:
                 self.txt_date.setFocus()
                 QMessageBox.warning(self, "字段校验", "费用日期必须是 YYYY-MM-DD。")

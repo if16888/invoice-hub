@@ -26,6 +26,7 @@ REQUIRED_CI_JOBS = (
     "Unit shard 0",
     "Unit shard 1",
     "Unit shard 2",
+    "Unit shard 3",
     "HCI acceptance lane",
 )
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")

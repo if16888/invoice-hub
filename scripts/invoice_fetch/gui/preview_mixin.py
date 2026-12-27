@@ -1343,6 +1343,8 @@ class PreviewMixin:
 
     def _toggle_preview_focus_mode(self):
         if self.preview_focus_dialog is None:
+            if self._current_page_key() != "review":
+                return
             self._enter_preview_focus_mode()
         else:
             self._exit_preview_focus_mode()
@@ -1374,6 +1376,10 @@ class PreviewMixin:
                     event.accept()
                     return
                 if event.key() == Qt.Key_Escape:
+                    owner._exit_preview_focus_mode()
+                    event.accept()
+                    return
+                if event.key() == Qt.Key_F11:
                     owner._exit_preview_focus_mode()
                     event.accept()
                     return
@@ -1418,6 +1424,10 @@ class PreviewMixin:
             event.accept()
             return True
         if event.key() == Qt.Key_Escape:
+            self._exit_preview_focus_mode()
+            event.accept()
+            return True
+        if event.key() == Qt.Key_F11:
             self._exit_preview_focus_mode()
             event.accept()
             return True

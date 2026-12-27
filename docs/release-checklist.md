@@ -8,7 +8,7 @@
 
 ```powershell
 python -m unittest discover -v -s tests -p "test_*.py"
-python scripts/dev/run_isolated_unittest.py --shard-count 3 --shard-index 0
+python scripts/dev/run_isolated_unittest.py --shard-count 4 --shard-index 0
 python -m scripts.invoice_fetch --help
 python scripts/check_repo_privacy.py
 python scripts/check_public_export.py .

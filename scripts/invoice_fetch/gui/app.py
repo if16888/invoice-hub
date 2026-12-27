@@ -39,6 +39,7 @@ from ..db_backup import (
     validate_sqlite_database,
 )
 from ..data_operation_gate import DataOperationGate
+from ..date_input import canonical_iso_date
 from .. import APP_VERSION
 from ..config import PROJECT_ROOT, RUNTIME_DIR, load_config_safe, save_config
 from ..export_paths import resolve_export_directory
@@ -1491,7 +1492,10 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             self.btn_collapse_nav.style().unpolish(self.btn_collapse_nav)
             self.btn_collapse_nav.style().polish(self.btn_collapse_nav)
         self.btn_collapse_nav.setVisible(True)
-        help_text = self.btn_shortcut_help.accessibleName() or self.btn_shortcut_help.text()
+        if self.btn_shortcut_help.property("unifiedHelpEntry"):
+            help_text = self.btn_shortcut_help.toolTip() or "查看审核快捷键"
+        else:
+            help_text = self.btn_shortcut_help.accessibleName() or self.btn_shortcut_help.text()
         collapse_tip = self.btn_collapse_nav.toolTip()
         self.btn_shortcut_help.setAccessibleName(help_text)
         self.btn_shortcut_help.setToolTip(help_text)
@@ -3071,7 +3075,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         # Qt draws the native sort indicator at the right), so the filter
         # hit zone follows the visible icon instead of an invisible
         # right-edge strip where no affordance was ever drawn.
-        return local_x < min(28, width)
+        return local_x <= min(31, width)
 
     def _show_column_filter_popup(self, section: int):
         if section < 0 or section >= len(VISIBLE_COLUMN_DEFINITIONS):
@@ -3098,6 +3102,14 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
             header.sectionViewportPosition(section),
             header.height(),
         )))
+        def forget_popup(_destroyed=None, candidate=popup):
+            if getattr(self, "_column_filter_popup", None) is candidate:
+                self._column_filter_popup = None
+        popup.destroyed.connect(forget_popup)
+        previous_popup = getattr(self, "_column_filter_popup", None)
+        if previous_popup is not None and previous_popup is not popup:
+            previous_popup.hide()
+            previous_popup.deleteLater()
         self._column_filter_popup = popup
         popup.show()
         self._column_filter_header_press_pos = None
@@ -3319,8 +3331,12 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         if getattr(self, "preview_focus_dialog", None) is not None:
             self._exit_preview_focus_mode()
             return
-        if getattr(self, "_column_filter_popup", None) is not None:
-            self._column_filter_popup.close()
+        popup = getattr(self, "_column_filter_popup", None)
+        if popup is not None:
+            if popup.isVisible():
+                popup.close()
+                return
+            self._column_filter_popup = None
         if getattr(self, "_review_scope_ids", ()) or getattr(self, "_review_scope_total", 0):
             if getattr(self, "_review_scope_origin", "") == "export":
                 self._return_to_export_group()
@@ -7901,6 +7917,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
 
     def _focus_invoice_search(self) -> None:
+        if self._current_page_key() != "review":
+            return
+        search = getattr(self, "txt_search", None)
+        if search is None or not search.isVisible():
+            return
         self.txt_search.setFocus()
         self.txt_search.selectAll()
 
@@ -8032,7 +8053,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
     def _get_invoice_data_status(self, inv: dict) -> str:
         inv_num = str(inv.get("invoice_number") or "").strip()
         total_amt = str(inv.get("total_amount") or "").strip()
-        inv_date = str(inv.get("expense_date") or inv.get("invoice_date") or "").strip()
+        inv_date = str(inv.get("expense_date") or "").strip() or str(inv.get("invoice_date") or "").strip()
         seller = str(inv.get("seller_name") or "").strip()
         attachment_path = str(inv.get("attachment_path") or "").strip()
         missing_extra = bool(inv.get("missing_extra"))
@@ -8339,6 +8360,13 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     "last_3_months": "最近 3 个月",
                 }.get(spec["quick"], spec["quick"])
                 chips_to_add.append((f"费用日期: {quick_disp}", key))
+            elif key == "expense_date" and (spec.get("min") or spec.get("max")):
+                start = str(spec.get("min") or "最早")
+                end = str(spec.get("max") or "今天")
+                if start == end:
+                    chips_to_add.append((f"费用日期: {start}", key))
+                else:
+                    chips_to_add.append((f"费用日期: {start} ~ {end}", key))
 
         needle = self.txt_search.text().strip()
         if needle:
@@ -8911,9 +8939,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                 inv = self.invoices_list[idx]
                 inv_num = str(inv.get("invoice_number") or "")
                 inv_date = str(inv.get("invoice_date") or "")
-                expense_date = str(inv.get("expense_date") or "")
+                expense_date = str(inv.get("expense_date") or "").strip()
                 date_source = str(inv.get("date_source") or "")
-                display_date = expense_date or inv_date
+                display_date = expense_date or inv_date.strip()
                 total_amt = str(inv.get("total_amount") or "")
                 display_amount = format_currency_amount(inv.get("total_amount"), inv.get("currency"))
                 category = str(inv.get("category") or "未分类")
@@ -9077,9 +9105,11 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     self.table.selectionModel().clearCurrentIndex()
 
                 if target_row == -1 and len(self.invoices_list) > 0:
-                    # Use row hint from delete operation if available, else fall back to row 0
+                    # A delete/mutation explicitly supplies the next row hint. If
+                    # filtering removed the previous selection there is no such
+                    # hint: select the first visible row, not a stale index.
                     hint = getattr(self, "_select_row_hint", -1)
-                    if hint < 0:
+                    if hint < 0 and prev_id is None:
                         hint = prev_row
                     if hint >= 0:
                         target_row = min(hint, len(self.invoices_list) - 1)
@@ -10720,8 +10750,8 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     expense_date = str(invoice.get("expense_date") or invoice.get("invoice_date") or "").strip()
                     if amount:
                         parse_amount(amount)
-                    if expense_date:
-                        date.fromisoformat(expense_date)
+                    if expense_date and canonical_iso_date(expense_date) is None:
+                        raise ValueError("expense date must be canonical YYYY-MM-DD")
                 except ValueError:
                     QMessageBox.warning(self, "无法通过审核", "金额或费用日期格式无效，请先编辑修正。")
                     result["other_failed"] += 1

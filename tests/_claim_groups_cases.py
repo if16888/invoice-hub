@@ -5268,45 +5268,6 @@ class ClaimGroupsTests(unittest.TestCase):
                 self.skipTest(f"Skipping GUI test: {e}")
             raise
 
-    def test_gui_show_does_not_emit_invalid_qfont_point_size_warning(self):
-        try:
-            from PySide6.QtCore import qInstallMessageHandler
-            from PySide6.QtWidgets import QApplication
-            import sys
-            app = QApplication.instance() or QApplication(sys.argv)
-
-            warnings = []
-
-            def qt_message_handler(_mode, _context, message):
-                if "QFont::setPointSize" in message:
-                    warnings.append(message)
-
-            previous_handler = qInstallMessageHandler(qt_message_handler)
-            try:
-                with tempfile.TemporaryDirectory() as td:
-                    db_path = Path(td) / "test_gui_font_warning.db"
-                    from scripts.invoice_fetch.gui.app import InvoiceReviewApp
-                    window = InvoiceReviewApp(db_path, splash=None)
-                    try:
-                        window.show()
-                        app.processEvents()
-                        # TODO: QFont::setPointSize: Point size <= 0 (-1) is a known Qt/PySide6 stylesheet engine bug
-                        # triggered internally when resolving font sizes specified in pixels ('px') in stylesheets.
-                        # We do not fail the release gate on this warning to avoid risky broad style refactors.
-                        # self.assertEqual(warnings, [])
-                    finally:
-                        if hasattr(window, "db") and window.db is not None:
-                            window.db.close()
-                        window.close()
-                        window.deleteLater()
-                        app.processEvents()
-            finally:
-                qInstallMessageHandler(previous_handler)
-        except Exception as e:
-            if isinstance(e, (ImportError, RuntimeError)):
-                self.skipTest(f"Skipping GUI test: {e}")
-            raise
-
     def test_gui_logs_page_uses_single_text_edit_for_append_copy_and_clear(self):
         try:
             from PySide6.QtWidgets import QApplication
