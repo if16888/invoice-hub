@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """Truthful startup-probe execution for the desktop application.
 
-The release probe follows the same launch-visible review-workbench construction
-and first-paint lifecycle as a normal desktop launch. It exits only after the
-main window's first Qt Paint event has returned. Invoice/claim data loading and
-non-visible business pages are intentionally outside that critical path. This
-is a Qt render-readiness milestone; it does not claim OS compositor/display
+The release probe follows the same settled launch-window construction and
+first-paint lifecycle as a normal desktop launch. It exits only after the main
+window's first Qt Paint event has returned. Initial invoice data is part of that
+managed reveal; non-visible business pages remain lazy. This is a Qt
+render-readiness milestone; it does not claim OS compositor/display
 presentation.
 """
 
@@ -107,11 +107,18 @@ class StartupProbeSession(QObject):
         self._app_init_ms = max(0, int(app_init_ms))
         self._show_ms: int | None = None
         self._paint_pending = False
+        self._finish_armed = False
         self._finished = False
 
     def start(self) -> None:
         self._window.installEventFilter(self)
         QTimer.singleShot(PROBE_TIMEOUT_MS, self._timeout)
+
+    def arm_after_reveal(self) -> None:
+        """Allow probe completion once synchronous reveal preparation returns."""
+        self._finish_armed = True
+        if self._paint_pending and not self._finished:
+            QTimer.singleShot(0, self._finish_after_paint)
 
     def _elapsed_ms(self) -> int:
         return max(0, int((time.monotonic() - self._launch_started_at) * 1000))
@@ -135,6 +142,11 @@ class StartupProbeSession(QObject):
 
     def _finish_after_paint(self) -> None:
         if self._finished:
+            return
+        if not self._finish_armed:
+            # reveal_startup_window paints its settled first frame before
+            # app.exec() starts. Never exit the application before entering
+            # its event loop; arm_after_reveal will schedule this again.
             return
         completed_at = getattr(self._window, "_startup_first_paint_completed_at", None)
         if isinstance(completed_at, (int, float)) and completed_at >= self._launch_started_at:
@@ -253,4 +265,5 @@ def start_first_paint_startup_probe(db_path: Path, *, app_init_ms: int = 0) -> N
     session.start()
     reveal_startup_window(window, splash)
     mark("window_revealed")
+    session.arm_after_reveal()
     sys.exit(app.exec())

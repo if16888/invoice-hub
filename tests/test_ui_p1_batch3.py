@@ -41,6 +41,9 @@ class P1Batch3Tests(unittest.TestCase):
                 window._switch_main_page("review")
                 for _ in range(4):
                     self.app.processEvents()
+                window.current_preview_docs = []
+                window._show_overlay_toolbar()
+                self.assertTrue(window.overlay_toolbar.isHidden())
                 window.current_preview_docs = [{"path": Path(td) / "synthetic.pdf"}]
                 window._show_overlay_toolbar()
                 window._start_hide_overlay_timer()

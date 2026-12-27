@@ -375,6 +375,7 @@ class DesktopVisualIntegrationTests(unittest.TestCase):
             self.assertEqual(restore_backup.property("tone"), "danger")
             window._switch_main_page("review")
             self.settle()
+            window.current_preview_docs = [{"path": Path("synthetic-preview.png")}]
             window._show_overlay_toolbar()
             self.settle()
             self.assertFalse(window.bottom_panel.isHidden())

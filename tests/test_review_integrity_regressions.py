@@ -224,6 +224,7 @@ class ReviewIntegrityTests(unittest.TestCase):
     def test_narrow_preview_moves_hidden_actions_to_menu(self):
         with self.window() as window:
             window.preview_container.setFixedWidth(460)
+            window.current_preview_docs = [{"path": Path("synthetic-preview.png")}]
             window._show_overlay_toolbar()
             self.settle()
             window._reposition_overlay_toolbar()
