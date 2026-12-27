@@ -277,7 +277,7 @@ class ImportActivity:
     # Raw source paths are desktop-session-only and belong to the latest batch.
     local_failure_details: tuple[dict, ...] = field(default=(), repr=False)
 
-def _v1_badge(kind: str, icon: str = "") -> dict[str, str]:
+def _v1_badge(kind: str) -> dict[str, str]:
     c = DESIGN_V1_COLORS
     colors = {
         "warning": {"fill": c["warning_surface"], "stroke": c["warning_border"], "text": c["warning_text"]},
@@ -285,22 +285,22 @@ def _v1_badge(kind: str, icon: str = "") -> dict[str, str]:
         "muted": {"fill": c["muted_surface"], "stroke": c["muted_border"], "text": c["muted_text"]},
         "danger": {"fill": c["danger_surface"], "stroke": c["danger_border"], "text": c["danger_text"]},
     }[kind]
-    return {**colors, "icon": icon}
+    return colors
 
 
 REVIEW_STATUS_BADGES = {
-    "to_review": _v1_badge("warning", "◷"),
-    "approved": _v1_badge("success", "✓"),
-    "ignored": _v1_badge("muted", "−"),
-    "error": _v1_badge("danger", "!"),
+    "to_review": _v1_badge("warning"),
+    "approved": _v1_badge("success"),
+    "ignored": _v1_badge("muted"),
+    "error": _v1_badge("danger"),
 }
 
 DATA_STATUS_BADGES = {
-    "正常": _v1_badge("success", "✓"),
-    "待补全": _v1_badge("warning", "!"),
-    "缺原件": _v1_badge("warning", "!"),
-    "缺证明": _v1_badge("danger", "!"),
-    "未识别": _v1_badge("danger", "?"),
+    "正常": _v1_badge("success"),
+    "待补全": _v1_badge("warning"),
+    "缺原件": _v1_badge("warning"),
+    "缺证明": _v1_badge("danger"),
+    "未识别": _v1_badge("danger"),
 }
 
 
@@ -342,11 +342,10 @@ class QueueBadgeDelegate(QStyledItemDelegate):
         base_point_size = font.pointSize()
         font.setPointSize(max(8, base_point_size - 1) if base_point_size > 0 else 8)
         painter.setFont(font)
-        icon = str(badge.get("icon") or "").strip()
         painter.drawText(
             badge_rect.adjusted(6, 0, -6, 0),
             Qt.AlignCenter,
-            f"{icon} {text}" if icon else text,
+            text,
         )
         painter.restore()
 
@@ -2306,7 +2305,7 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
 
         # Final 0.1.4 review workbench default columns:
         # review status, material status, expense date, amount, seller, invoice number, claim.
-        self._min_column_widths = {0: 68, 1: 62, 2: 86, 3: 70, 4: 120, 5: 130, 6: 100}
+        self._min_column_widths = {0: 68, 1: 80, 2: 86, 3: 70, 4: 120, 5: 130, 6: 100}
         for _column, _width in self._min_column_widths.items():
             self.table.setColumnWidth(_column, _width)
 
@@ -4719,6 +4718,9 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                     provider = str(acc.get("provider") or "imap").strip()
                     months = int((acc.get("search") or {}).get("months_back", 3))
                     is_default = bool(acc.get("is_default") or acc.get("default"))
+                    settings_key = str(
+                        acc.get("mailbox_key") or acc.get("address") or ""
+                    ).strip()
 
                     chk = ElidedCheckBox(f"{display_name} ({masked_addr})")
                     chk.setChecked(is_default)
@@ -4730,7 +4732,17 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
                         row_layout.addWidget(make_badge("默认扫描账号", variant="primary"))
 
                     row_layout.addWidget(make_badge(provider.upper(), variant="info"))
-                    row_layout.addWidget(make_badge(f"最近 {months} 个月", variant="muted"))
+                    scan_range_button = make_button(
+                        f"最近 {months} 个月",
+                        variant="chip",
+                        tooltip=f"修改扫描范围（当前：最近 {months} 个月）",
+                    )
+                    scan_range_button.setObjectName("btn_import_account_scan_range")
+                    scan_range_button.setAccessibleName(f"修改扫描范围：最近 {months} 个月")
+                    scan_range_button.clicked.connect(
+                        lambda _checked=False, key=settings_key: self._open_mailbox_scan_range_editor(key)
+                    )
+                    row_layout.addWidget(scan_range_button)
                     row_layout.addStretch()
                     row_outer.addLayout(row_layout)
 
@@ -5426,11 +5438,33 @@ class InvoiceReviewApp(PreviewMixin, LogDiagnosticsMixin, QMainWindow):
         row = self.settings_mailbox_list.currentRow() if hasattr(self, "settings_mailbox_list") else -1
         if row < 0 or row >= len(accounts):
             return
-        account = accounts[row]
+        self._edit_mailbox_account(accounts[row])
+
+    def _edit_mailbox_account(self, account: dict, *, focus_scan_range: bool = False):
         dialog = SingleTaskMailboxDialog(self, account=account)
+        if focus_scan_range:
+            dialog.combo_months.setFocus()
         if dialog.exec() == QDialog.Accepted:
             acc, auth_code = dialog.get_result_account()
             self._save_mailbox_account_entry(acc, auth_code)
+
+    def _open_mailbox_scan_range_editor(self, account_key: str) -> None:
+        """Open the owning account's editor directly from its scan-range chip."""
+        wanted = str(account_key or "").strip().casefold()
+        account = next(
+            (
+                candidate for candidate in self._mailbox_accounts_for_settings()
+                if str(
+                    candidate.get("mailbox_key") or candidate.get("address") or ""
+                ).strip().casefold() == wanted
+            ),
+            None,
+        )
+        if account is None:
+            self.statusBar().showMessage("该邮箱账户已变更，请刷新后重试。", 5000)
+            self._refresh_imports_page()
+            return
+        self._edit_mailbox_account(account, focus_scan_range=True)
 
     def _add_mailbox_credential_dialog(self):
         accounts = self._mailbox_accounts_for_settings()

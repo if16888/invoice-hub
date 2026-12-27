@@ -332,6 +332,99 @@ class HciV1DesktopTests(unittest.TestCase):
                 window.deleteLater()
                 self.app.processEvents()
 
+    def test_mailbox_scan_range_chip_opens_matching_account_editor(self):
+        class FakeMailboxDialog:
+            instances = []
+
+            def __init__(self, parent=None, account=None, preset_id=None):
+                self.account = account
+                self.focused = []
+                self.combo_months = SimpleNamespace(
+                    setFocus=lambda: self.focused.append(True)
+                )
+                self.instances.append(self)
+
+            def exec(self):
+                return QDialog.Rejected
+
+        account = {
+            "mailbox_key": "synthetic", "name": "合成报销邮箱", "enabled": True,
+            "provider": "qq", "address": "synthetic@example.invalid", "is_default": True,
+            "imap": {"server": "imap.example.invalid", "port": 993, "ssl": True},
+            "search": {"folder": "INBOX", "months_back": 6},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            window = self.make_window(td)
+            try:
+                window.config = {"email_accounts": [account]}
+                window._desktop_settings_cfg = {"email_accounts": [dict(account)]}
+                window._switch_main_page("imports")
+                window._refresh_imports_page()
+                self.app.processEvents()
+                chips = [
+                    button for button in window.imports_page.findChildren(QPushButton)
+                    if button.isVisible()
+                    and button.objectName() == "btn_import_account_scan_range"
+                ]
+                self.assertEqual([chip.text() for chip in chips], ["最近 6 个月"])
+                self.assertEqual(chips[0].property("variant"), "chip")
+                self.assertIn("修改扫描范围", chips[0].toolTip())
+                with patch(
+                    "scripts.invoice_fetch.gui.app.SingleTaskMailboxDialog",
+                    FakeMailboxDialog,
+                ):
+                    chips[0].click()
+                self.assertEqual(len(FakeMailboxDialog.instances), 1)
+                dialog = FakeMailboxDialog.instances[0]
+                self.assertEqual(dialog.account["mailbox_key"], "synthetic")
+                self.assertEqual(dialog.account["search"]["months_back"], 6)
+                self.assertEqual(dialog.focused, [True])
+            finally:
+                window.db.close()
+                window.close()
+                window.deleteLater()
+                self.app.processEvents()
+
+    def test_import_result_shows_only_one_review_action(self):
+        with tempfile.TemporaryDirectory() as td:
+            window = self.make_window(td)
+            try:
+                window._switch_main_page("imports")
+                batch = [
+                    window.db.insert_invoice({
+                        "invoice_number": f"ONE-CTA-{index}", "total_amount": "10.00",
+                        "seller_name": "Synthetic Seller", "invoice_date": "2026-08-01",
+                        "review_status": TO_REVIEW,
+                    })
+                    for index in range(2)
+                ]
+                window._record_import_activity(
+                    "邮箱扫描", added=2, new_invoice_ids=batch, review_invoice_ids=batch,
+                )
+                window._refresh_imports_page()
+                for _ in range(4):
+                    self.app.processEvents()
+                self.assertIs(
+                    window.btn_import_recent_review,
+                    window.btn_hci_import_review_result,
+                )
+                review_actions = [
+                    button for button in window.imports_page.findChildren(QPushButton)
+                    if button.isVisible()
+                    and any(token in button.text() for token in (
+                        "处理新增", "处理本次", "审核本批", "去审核", "查看审核工作台",
+                    ))
+                ]
+                self.assertEqual(len(review_actions), 1, [b.text() for b in review_actions])
+                self.assertIs(review_actions[0], window.btn_hci_import_review_result)
+                self.assertTrue(review_actions[0].isEnabled())
+                self.assertIn("2", review_actions[0].text())
+            finally:
+                window.db.close()
+                window.close()
+                window.deleteLater()
+                self.app.processEvents()
+
     def test_continuous_review_progress_does_not_advance_on_failed_mutation(self):
         with tempfile.TemporaryDirectory() as td:
             window = self.make_window(td)
@@ -392,6 +485,7 @@ class HciV1DesktopTests(unittest.TestCase):
         )
         _render_scan_active(window, "download", 493.7)
         self.assertIn("正在同步", window.lbl_import_scan_status.text())
+        self.assertTrue(window.lbl_import_scan_status.text().startswith("正在同步\n"))
         self.assertIn("下载附件", window.lbl_import_scan_status.text())
         self.assertIn("8分13秒", window.lbl_import_scan_status.text())
         window._hci_scan_terminal_stage = None
@@ -409,18 +503,19 @@ class HciV1DesktopTests(unittest.TestCase):
             },
         )
         completed_text = window.lbl_import_scan_status.text()
-        self.assertIn("✓ 同步完成", completed_text)
+        self.assertTrue(completed_text.startswith("同步完成\n"))
         self.assertNotIn("正在同步", completed_text)
         self.assertIn("8分55秒", completed_text)
         frozen = completed_text
         _render_scan_active(window, "save", 900)
         self.assertEqual(window.lbl_import_scan_status.text(), frozen)
-        self.assertEqual(recent.title, "✓ 同步完成")
+        self.assertEqual(recent.title, "同步完成")
 
         _render_scan_terminal(window, "cancelled", elapsed=12.0, result={"cancelled": True})
         self.assertIn("同步已取消", window.lbl_import_scan_status.text())
         _render_scan_terminal(window, "failed", elapsed=13.0, reason="连接超时")
-        self.assertIn("同步失败", window.lbl_import_scan_status.text())
+        self.assertTrue(window.lbl_import_scan_status.text().startswith("同步失败\n"))
+        self.assertEqual(recent.title, "同步失败")
         self.assertIn("连接超时", window.lbl_import_scan_status.text())
 
     def test_scan_finished_handler_preserves_terminal_state_through_refresh(self):

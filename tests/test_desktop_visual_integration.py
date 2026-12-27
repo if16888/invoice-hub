@@ -249,6 +249,10 @@ class DesktopVisualIntegrationTests(unittest.TestCase):
             self.assertEqual(error.text(), "0")
             self.assertEqual(error.palette().color(QPalette.WindowText), QColor(DESIGN_V1_COLORS["muted"]))
             self.assertGreater(window.overview_content_host.width(), window.overview_page.width() * 0.85)
+            claims_button = window.btn_hci_open_claims
+            self.assertEqual(claims_button.text(), "查看报销组")
+            self.assertLessEqual(claims_button.width(), claims_button.sizeHint().width() + 2)
+            self.assertLess(claims_button.width(), claims_button.parentWidget().width() // 2)
             card = window.hci_dashboard_task_cards["to_review"]
             card.setFocus()
             self.settle()
@@ -359,10 +363,22 @@ class DesktopVisualIntegrationTests(unittest.TestCase):
             window._switch_main_page("review")
             self.settle()
             row = window._detail_panel.btn_app.parentWidget()
-            for button in (window._detail_panel.btn_app, window._detail_panel.btn_ign,
-                           window._detail_panel.btn_err):
+            decision_buttons = (
+                window._detail_panel.btn_app,
+                window._detail_panel.btn_ign,
+                window._detail_panel.btn_err,
+            )
+            for button in decision_buttons:
                 self.assertLessEqual(button.minimumHeight(), button.maximumHeight())
                 self.assertTrue(row.rect().contains(button.geometry()))
+            widths = [button.width() for button in decision_buttons]
+            self.assertLessEqual(
+                max(widths) - min(widths),
+                1,
+                f"Equal-length review decisions must share width, got {widths}",
+            )
+            action_layout = window.review_action_row.layout()
+            self.assertEqual([action_layout.stretch(i) for i in range(3)], [1, 1, 1])
             with patch("scripts.invoice_fetch.gui.app.motion_duration", return_value=150):
                 window._animate_approval_feedback()
             with patch("scripts.invoice_fetch.gui.app.motion_duration", return_value=0):

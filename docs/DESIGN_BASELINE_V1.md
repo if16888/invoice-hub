@@ -82,6 +82,27 @@ Do not solve clipping by shrinking body text below the baseline.
 Content height follows content. Large empty cards are prohibited.
 Desktop primary buttons use content width, not full-page width.
 
+### Actions and statuses
+
+- One visual primary action per decision group. Use the primary fill and
+  typography to communicate priority, not an extra-wide button.
+- Peer actions in the same decision row share the same height and equal width
+  when their labels are of comparable length. Equal two-character choices such
+  as 通过 / 忽略 / 异常 must read as one balanced group.
+- Standalone actions use their content width. A vertically stacked action
+  column or a single primary call-to-action inside a narrow card may span that
+  column, but a secondary shortcut must not stretch across an entire card.
+- Status text is plain language reinforced by semantic color. Do not prepend
+  decorative punctuation such as `!`, `×`, `✓` or `●` to a status badge or
+  label; use a real icon slot only when the icon has its own functional or
+  accessible meaning.
+- A bordered or filled chip is an interactive affordance. Configuration values
+  such as an account's scan range must open the owning editor when clicked;
+  read-only metadata must not borrow a button-like treatment.
+- Badge columns reserve enough width for the longest supported label after
+  internal padding at every supported DPI. Never solve clipping by reducing
+  text below the type baseline.
+
 ## Page archetypes
 
 - **Dashboard**: centered, maximum width 1360px.
